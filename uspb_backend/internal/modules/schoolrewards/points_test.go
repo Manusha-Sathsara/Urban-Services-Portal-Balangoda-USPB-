@@ -1,4 +1,4 @@
-package main
+package schoolrewards
 
 import "testing"
 
@@ -8,7 +8,7 @@ func TestTotalCollectionPoints(t *testing.T) {
 		{Quantity: 2, PointsPerUnit: 40},
 	}
 
-	got, err := totalCollectionPoints(items)
+	got, err := TotalCollectionPoints(items)
 	if err != nil {
 		t.Fatal(err)
 	}
