@@ -40,6 +40,10 @@ type LedgerRepository interface {
 	CreateClass(ctx context.Context, actor ActorContext, schoolID int, req CreateClassRequest) (*SchoolClass, error)
 	UpdateClass(ctx context.Context, actor ActorContext, classID int, req UpdateClassRequest) (*SchoolClass, error)
 	SyncAndListStudentBadges(ctx context.Context, actor ActorContext, schoolFilter *int) ([]StudentBadgeSummary, error)
+
+	GetFinancialReport(ctx context.Context, actor ActorContext, filter FinancialReportFilter) (*FinancialReportResponse, error)
+	CreateSchoolPayout(ctx context.Context, actor ActorContext, req CreateSchoolPayoutRequest) (*SchoolPayout, error)
+	ReverseSchoolPayout(ctx context.Context, actor ActorContext, payoutID int, reason string) error
 }
 
 type PostgresLedgerRepository struct {
@@ -691,4 +695,166 @@ func (r *PostgresLedgerRepository) SyncAndListStudentBadges(ctx context.Context,
 		return nil
 	})
 	return out, err
+}
+
+func (r *PostgresLedgerRepository) GetFinancialReport(ctx context.Context, actor ActorContext, filter FinancialReportFilter) (*FinancialReportResponse, error) {
+	sf := 0
+	if filter.SchoolID != nil {
+		sf = *filter.SchoolID
+	}
+
+	resp := &FinancialReportResponse{
+		Schools:       []SchoolFinancialRow{},
+		Categories:    []CategoryFinancialRow{},
+		SchoolPayouts: []SchoolPayout{},
+	}
+
+	err := database.WithRLS(ctx, r.db, r.rls(actor), func(tx *sqlx.Tx) error {
+		if err := tx.SelectContext(ctx, &resp.Schools, `
+			WITH stu_counts AS (
+				SELECT school_id, COUNT(*) FILTER (WHERE is_active) AS active_students
+				FROM students
+				GROUP BY school_id
+			),
+			col_agg AS (
+				SELECT wc.school_id,
+				       COALESCE(SUM(wci.quantity), 0) AS total_weight_kg,
+				       COALESCE(SUM(wci.points_earned), 0) AS total_points_earned
+				FROM waste_collections wc
+				JOIN waste_collection_items wci ON wci.collection_id = wc.id
+				WHERE wc.is_reversed = FALSE
+				  AND ($2 = '' OR wc.collection_date >= $2::date)
+				  AND ($3 = '' OR wc.collection_date <= $3::date)
+				GROUP BY wc.school_id
+			),
+			rp_agg AS (
+				SELECT school_id, COALESCE(SUM(amount_lkr), 0) AS student_redeemed_lkr
+				FROM reward_payouts
+				WHERE status = 'paid'
+				  AND ($2 = '' OR paid_at::date >= $2::date)
+				  AND ($3 = '' OR paid_at::date <= $3::date)
+				GROUP BY school_id
+			),
+			sp_agg AS (
+				SELECT school_id, COALESCE(SUM(amount_lkr), 0) AS school_paid_lkr
+				FROM school_payouts
+				WHERE status = 'paid'
+				  AND ($2 = '' OR paid_at::date >= $2::date)
+				  AND ($3 = '' OR paid_at::date <= $3::date)
+				GROUP BY school_id
+			)
+			SELECT sch.id AS school_id,
+			       sch.code AS school_code,
+			       sch.name AS school_name,
+			       COALESCE(sc.active_students, 0) AS active_students,
+			       COALESCE(ca.total_weight_kg, 0) AS total_weight_kg,
+			       COALESCE(ca.total_points_earned, 0) AS total_points_earned,
+			       COALESCE(ra.student_redeemed_lkr, 0) AS student_redeemed_lkr,
+			       COALESCE(sa.school_paid_lkr, 0) AS school_paid_lkr,
+			       GREATEST(COALESCE(ca.total_points_earned, 0) - COALESCE(sa.school_paid_lkr, 0), 0) AS outstanding_lkr
+			FROM schools sch
+			LEFT JOIN stu_counts sc ON sc.school_id = sch.id
+			LEFT JOIN col_agg ca ON ca.school_id = sch.id
+			LEFT JOIN rp_agg ra ON ra.school_id = sch.id
+			LEFT JOIN sp_agg sa ON sa.school_id = sch.id
+			WHERE ($1 = 0 OR sch.id = $1)
+			  AND sch.is_active = TRUE
+			ORDER BY total_points_earned DESC, sch.name ASC
+		`, sf, filter.StartDate, filter.EndDate); err != nil {
+			return err
+		}
+
+		if err := tx.SelectContext(ctx, &resp.Categories, `
+			SELECT wci.category_id,
+			       wci.category_name,
+			       wci.measurement_unit AS unit,
+			       COALESCE(SUM(wci.quantity), 0) AS total_weight_kg,
+			       COALESCE(SUM(wci.points_earned), 0) AS total_points
+			FROM waste_collection_items wci
+			JOIN waste_collections wc ON wc.id = wci.collection_id
+			WHERE wc.is_reversed = FALSE
+			  AND ($1 = 0 OR wc.school_id = $1)
+			  AND ($2 = '' OR wc.collection_date >= $2::date)
+			  AND ($3 = '' OR wc.collection_date <= $3::date)
+			GROUP BY wci.category_id, wci.category_name, wci.measurement_unit
+			ORDER BY total_points DESC, wci.category_name ASC
+		`, sf, filter.StartDate, filter.EndDate); err != nil {
+			return err
+		}
+
+		if err := tx.SelectContext(ctx, &resp.SchoolPayouts, `
+			SELECT sp.id, sp.school_id, sch.name AS school_name, sch.code AS school_code,
+			       sp.amount_lkr, sp.payment_method, sp.reference_no, sp.notes, sp.status,
+			       sp.recorded_by, sp.reversed_by, sp.reversal_reason, sp.reversed_at, sp.paid_at
+			FROM school_payouts sp
+			JOIN schools sch ON sch.id = sp.school_id
+			WHERE ($1 = 0 OR sp.school_id = $1)
+			  AND ($2 = '' OR sp.paid_at::date >= $2::date)
+			  AND ($3 = '' OR sp.paid_at::date <= $3::date)
+			ORDER BY sp.paid_at DESC, sp.id DESC
+			LIMIT 100
+		`, sf, filter.StartDate, filter.EndDate); err != nil {
+			return err
+		}
+
+		for _, s := range resp.Schools {
+			resp.Summary.TotalWeightKG += s.TotalWeightKG
+			resp.Summary.TotalPointsEarned += s.TotalPointsEarned
+			resp.Summary.StudentRedeemedLKR += s.StudentRedeemedLKR
+			resp.Summary.SchoolPayoutsLKR += s.SchoolPaidLKR
+		}
+		resp.Summary.ParticipatingSchools = len(resp.Schools)
+		for _, p := range resp.SchoolPayouts {
+			if p.Status == "paid" {
+				resp.Summary.CompletedSchoolPayout++
+			}
+		}
+		return nil
+	})
+	return resp, err
+}
+
+func (r *PostgresLedgerRepository) CreateSchoolPayout(ctx context.Context, actor ActorContext, req CreateSchoolPayoutRequest) (*SchoolPayout, error) {
+	var out SchoolPayout
+	err := database.WithRLS(ctx, r.db, r.rls(actor), func(tx *sqlx.Tx) error {
+		var schoolName, schoolCode string
+		if err := tx.QueryRowxContext(ctx, `SELECT name, code FROM schools WHERE id = $1 AND is_active = TRUE`, req.SchoolID).Scan(&schoolName, &schoolCode); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrStudentNotFound
+			}
+			return err
+		}
+		if err := tx.GetContext(ctx, &out, `
+			INSERT INTO school_payouts (school_id, amount_lkr, payment_method, reference_no, notes, recorded_by)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			RETURNING id, school_id, amount_lkr, payment_method, reference_no, notes, status, recorded_by, paid_at
+		`, req.SchoolID, req.AmountLKR, req.PaymentMethod, req.ReferenceNo, req.Notes, actor.UserID); err != nil {
+			return err
+		}
+		out.SchoolName = schoolName
+		out.SchoolCode = schoolCode
+		return nil
+	})
+	return &out, err
+}
+
+func (r *PostgresLedgerRepository) ReverseSchoolPayout(ctx context.Context, actor ActorContext, payoutID int, reason string) error {
+	return database.WithRLS(ctx, r.db, r.rls(actor), func(tx *sqlx.Tx) error {
+		var status string
+		if err := tx.GetContext(ctx, &status, `SELECT status FROM school_payouts WHERE id = $1 FOR UPDATE`, payoutID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrPayoutNotFound
+			}
+			return err
+		}
+		if status == "reversed" {
+			return ErrAlreadyReversed
+		}
+		_, err := tx.ExecContext(ctx, `
+			UPDATE school_payouts
+			SET status = 'reversed', reversed_by = $1, reversal_reason = $2, reversed_at = NOW()
+			WHERE id = $3
+		`, actor.UserID, reason, payoutID)
+		return err
+	})
 }

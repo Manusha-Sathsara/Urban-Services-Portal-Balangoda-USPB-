@@ -52,6 +52,10 @@ func (h *LedgerHandler) RegisterRoutes(router fiber.Router) {
 	sr.Post("/classes", h.CreateClass)
 	sr.Patch("/classes/:id", h.UpdateClass)
 	sr.Get("/student-badges", h.ListStudentBadges)
+
+	sr.Get("/financial-report", h.FinancialReport)
+	sr.Post("/school-payouts", middleware.RequireRoles("GARBAGE_SUPERVISOR", "ADMIN"), h.CreateSchoolPayout)
+	sr.Post("/school-payouts/:id/reverse", middleware.RequireRoles("GARBAGE_SUPERVISOR", "ADMIN"), h.ReverseSchoolPayout)
 }
 
 func (h *LedgerHandler) DashboardSummary(c *fiber.Ctx) error {
@@ -273,6 +277,51 @@ func (h *LedgerHandler) ListStudentBadges(c *fiber.Ctx) error {
 		return mapLedgerError(c, err)
 	}
 	return utils.SuccessResponse(c, fiber.StatusOK, "Student badges retrieved", list)
+}
+
+func (h *LedgerHandler) FinancialReport(c *fiber.Ctx) error {
+	var schoolFilter *int
+	if raw := c.Query("school_id"); raw != "" {
+		if id, err := strconv.Atoi(raw); err == nil && id > 0 {
+			schoolFilter = &id
+		}
+	}
+	report, err := h.service.GetFinancialReport(c.UserContext(), actorFromCtx(c), FinancialReportFilter{
+		SchoolID:  schoolFilter,
+		StartDate: c.Query("start_date"),
+		EndDate:   c.Query("end_date"),
+	})
+	if err != nil {
+		return mapLedgerError(c, err)
+	}
+	return utils.SuccessResponse(c, fiber.StatusOK, "Financial report retrieved", report)
+}
+
+func (h *LedgerHandler) CreateSchoolPayout(c *fiber.Ctx) error {
+	var req CreateSchoolPayoutRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+	created, err := h.service.CreateSchoolPayout(c.UserContext(), actorFromCtx(c), req)
+	if err != nil {
+		return mapLedgerError(c, err)
+	}
+	return utils.SuccessResponse(c, fiber.StatusCreated, "School payout recorded", created)
+}
+
+func (h *LedgerHandler) ReverseSchoolPayout(c *fiber.Ctx) error {
+	id, err := strconv.Atoi(c.Params("id"))
+	if err != nil || id <= 0 {
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid school payout ID")
+	}
+	var req ReverseRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request body")
+	}
+	if err := h.service.ReverseSchoolPayout(c.UserContext(), actorFromCtx(c), id, req.Reason); err != nil {
+		return mapLedgerError(c, err)
+	}
+	return utils.SuccessResponse(c, fiber.StatusOK, "School payout reversed", nil)
 }
 
 func mapLedgerError(c *fiber.Ctx, err error) error {
