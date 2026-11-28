@@ -373,3 +373,112 @@ func TestConcurrentPayoutsAndTeacherIsolationAndSupervisorReversal(t *testing.T)
 		t.Fatalf("expected 1500.00 after payout reversal, got %.2f", updated.CachedAvailablePoints)
 	}
 }
+
+func (m *memoryLedgerRepo) GetFinancialReport(_ context.Context, actor ActorContext, filter FinancialReportFilter) (*FinancialReportResponse, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var totalPts float64
+	for _, c := range m.collections {
+		if actor.Role == "TEACHER" && (actor.SchoolID == nil || c.SchoolID != *actor.SchoolID) {
+			continue
+		}
+		if filter.SchoolID != nil && *filter.SchoolID > 0 && c.SchoolID != *filter.SchoolID {
+			continue
+		}
+		if !c.IsReversed {
+			totalPts += c.TotalPoints
+		}
+	}
+	return &FinancialReportResponse{
+		Summary: FinancialReportSummary{
+			TotalPointsEarned: totalPts,
+		},
+		Schools:       []SchoolFinancialRow{},
+		Categories:    []CategoryFinancialRow{},
+		SchoolPayouts: []SchoolPayout{},
+	}, nil
+}
+
+func (m *memoryLedgerRepo) CreateSchoolPayout(_ context.Context, actor ActorContext, req CreateSchoolPayoutRequest) (*SchoolPayout, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := m.nextID
+	m.nextID++
+	return &SchoolPayout{
+		ID:            id,
+		SchoolID:      req.SchoolID,
+		AmountLKR:     req.AmountLKR,
+		PaymentMethod: req.PaymentMethod,
+		ReferenceNo:   req.ReferenceNo,
+		Notes:         req.Notes,
+		Status:        "paid",
+		RecordedBy:    actor.UserID,
+		PaidAt:        time.Now(),
+	}, nil
+}
+
+func (m *memoryLedgerRepo) ReverseSchoolPayout(_ context.Context, _ ActorContext, _ int, _ string) error {
+	return nil
+}
+
+func TestSchoolPayoutAndFinancialReport(t *testing.T) {
+	repo := newMemoryLedgerRepo()
+	svc := NewLedgerService(repo)
+	ctx := context.Background()
+
+	school1 := 1
+	teacher := ActorContext{UserID: 10, Role: "TEACHER", SchoolID: &school1}
+	supervisor := ActorContext{UserID: 20, Role: "GARBAGE_SUPERVISOR"}
+	admin := ActorContext{UserID: 1, Role: "ADMIN"}
+
+	// Teachers must NOT be able to issue or reverse school-level payouts
+	if _, err := svc.CreateSchoolPayout(ctx, teacher, CreateSchoolPayoutRequest{
+		SchoolID:      1,
+		AmountLKR:     25000,
+		PaymentMethod: "cheque",
+	}); !errors.Is(err, ErrCrossSchoolForbidden) {
+		t.Fatalf("expected ErrCrossSchoolForbidden for teacher CreateSchoolPayout, got %v", err)
+	}
+	if err := svc.ReverseSchoolPayout(ctx, teacher, 1, "error"); !errors.Is(err, ErrCrossSchoolForbidden) {
+		t.Fatalf("expected ErrCrossSchoolForbidden for teacher ReverseSchoolPayout, got %v", err)
+	}
+
+	// Validation on invalid amount / payment method
+	if _, err := svc.CreateSchoolPayout(ctx, supervisor, CreateSchoolPayoutRequest{
+		SchoolID:      1,
+		AmountLKR:     0,
+		PaymentMethod: "cheque",
+	}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for zero amount, got %v", err)
+	}
+	if _, err := svc.CreateSchoolPayout(ctx, supervisor, CreateSchoolPayoutRequest{
+		SchoolID:      1,
+		AmountLKR:     5000,
+		PaymentMethod: "crypto",
+	}); !errors.Is(err, ErrValidation) {
+		t.Fatalf("expected ErrValidation for invalid payment_method, got %v", err)
+	}
+
+	// Supervisor & Admin can issue and reverse school payouts
+	p, err := svc.CreateSchoolPayout(ctx, supervisor, CreateSchoolPayoutRequest{
+		SchoolID:      1,
+		AmountLKR:     15000.5,
+		PaymentMethod: "bank_transfer",
+		ReferenceNo:   "TXN-1001",
+	})
+	if err != nil {
+		t.Fatalf("CreateSchoolPayout failed: %v", err)
+	}
+	if p.AmountLKR != 15000.5 || p.Status != "paid" {
+		t.Fatalf("unexpected school payout: %+v", p)
+	}
+	if err := svc.ReverseSchoolPayout(ctx, admin, p.ID, "wrong school"); err != nil {
+		t.Fatalf("ReverseSchoolPayout failed: %v", err)
+	}
+
+	// Teacher financial report is automatically scoped to assigned school
+	otherSchool := 99
+	if _, err := svc.GetFinancialReport(ctx, teacher, FinancialReportFilter{SchoolID: &otherSchool}); err != nil {
+		t.Fatalf("GetFinancialReport failed: %v", err)
+	}
+}

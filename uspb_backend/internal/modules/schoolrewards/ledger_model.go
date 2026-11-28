@@ -202,3 +202,70 @@ type StudentBadgeSummary struct {
 	AvailablePoints      float64  `json:"available_points"`
 	AwardedBadges        []string `json:"awarded_badges"`
 }
+
+type SchoolPayout struct {
+	ID             int        `db:"id" json:"id"`
+	SchoolID       int        `db:"school_id" json:"school_id"`
+	SchoolName     string     `db:"school_name" json:"school_name"`
+	SchoolCode     string     `db:"school_code" json:"school_code"`
+	AmountLKR      float64    `db:"amount_lkr" json:"amount_lkr"`
+	PaymentMethod  string     `db:"payment_method" json:"payment_method"`
+	ReferenceNo    string     `db:"reference_no" json:"reference_no"`
+	Notes          string     `db:"notes" json:"notes"`
+	Status         string     `db:"status" json:"status"`
+	RecordedBy     int        `db:"recorded_by" json:"recorded_by"`
+	ReversedBy     *int       `db:"reversed_by" json:"reversed_by,omitempty"`
+	ReversalReason string     `db:"reversal_reason" json:"reversal_reason,omitempty"`
+	ReversedAt     *time.Time `db:"reversed_at" json:"reversed_at,omitempty"`
+	PaidAt         time.Time  `db:"paid_at" json:"paid_at"`
+}
+
+type CreateSchoolPayoutRequest struct {
+	SchoolID      int     `json:"school_id"`
+	AmountLKR     float64 `json:"amount_lkr"`
+	PaymentMethod string  `json:"payment_method"`
+	ReferenceNo   string  `json:"reference_no"`
+	Notes         string  `json:"notes"`
+}
+
+type FinancialReportFilter struct {
+	SchoolID  *int
+	StartDate string
+	EndDate   string
+}
+
+type FinancialReportSummary struct {
+	TotalWeightKG         float64 `json:"total_weight_kg"`
+	TotalPointsEarned     float64 `json:"total_points_earned"`
+	StudentRedeemedLKR    float64 `json:"student_redeemed_lkr"`
+	SchoolPayoutsLKR      float64 `json:"school_payouts_lkr"`
+	ParticipatingSchools  int     `json:"participating_schools"`
+	CompletedSchoolPayout int     `json:"completed_school_payouts"`
+}
+
+type SchoolFinancialRow struct {
+	SchoolID           int     `db:"school_id" json:"school_id"`
+	SchoolCode         string  `db:"school_code" json:"school_code"`
+	SchoolName         string  `db:"school_name" json:"school_name"`
+	ActiveStudents     int     `db:"active_students" json:"active_students"`
+	TotalWeightKG      float64 `db:"total_weight_kg" json:"total_weight_kg"`
+	TotalPointsEarned  float64 `db:"total_points_earned" json:"total_points_earned"`
+	StudentRedeemedLKR float64 `db:"student_redeemed_lkr" json:"student_redeemed_lkr"`
+	SchoolPaidLKR      float64 `db:"school_paid_lkr" json:"school_paid_lkr"`
+	OutstandingLKR     float64 `db:"outstanding_lkr" json:"outstanding_lkr"`
+}
+
+type CategoryFinancialRow struct {
+	CategoryID    int     `db:"category_id" json:"category_id"`
+	CategoryName  string  `db:"category_name" json:"category_name"`
+	Unit          string  `db:"unit" json:"unit"`
+	TotalWeightKG float64 `db:"total_weight_kg" json:"total_weight_kg"`
+	TotalPoints   float64 `db:"total_points" json:"total_points"`
+}
+
+type FinancialReportResponse struct {
+	Summary       FinancialReportSummary `json:"summary"`
+	Schools       []SchoolFinancialRow   `json:"schools"`
+	Categories    []CategoryFinancialRow `json:"categories"`
+	SchoolPayouts []SchoolPayout         `json:"school_payouts"`
+}
