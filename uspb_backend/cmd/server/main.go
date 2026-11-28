@@ -66,13 +66,14 @@ func main() {
 		})
 	})
 
-	// Register module handlers if db is initialized
-	if db != nil {
-		gfRepo := garbagefee.NewRepository(db)
-		gfService := garbagefee.NewService(gfRepo)
-		gfHandler := garbagefee.NewHandler(gfService)
-		gfHandler.RegisterRoutes(api)
+	// Register Garbage Fee Management module (operates with DB or resilient fallback)
+	gfRepo := garbagefee.NewRepository(db)
+	gfService := garbagefee.NewService(gfRepo)
+	gfHandler := garbagefee.NewHandler(gfService)
+	gfHandler.RegisterRoutes(api)
 
+	// Register other module handlers if db is initialized
+	if db != nil {
 		envRepo := envcert.NewRepository(db)
 		envService := envcert.NewService(envRepo)
 		envHandler := envcert.NewHandler(envService)

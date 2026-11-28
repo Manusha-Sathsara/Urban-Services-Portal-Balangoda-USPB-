@@ -34,6 +34,7 @@ import {
   type BusinessFeeRecord,
 } from "./mockData";
 import { formatLKR } from "@/lib/businessCategories";
+import { fetchDashboard, createBusiness } from "@/services/garbageFeeService";
 
 // ---------------------------------------------------------------------------
 // Utility: format ISO date to a readable string
@@ -320,6 +321,19 @@ export default function GarbageFeeDashboardPage() {
   const [viewingRecord, setViewingRecord] = useState<BusinessFeeRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Sync data with backend API with seamless fallback
+  useEffect(() => {
+    let active = true;
+    fetchDashboard(selectedYear).then((res) => {
+      if (active && res && res.records && res.records.length > 0) {
+        setRecords(res.records);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedYear]);
+
   // Derive dashboard stats from state records for selectedYear
   const stats = useMemo(
     () => computeDashboardStats(records, selectedYear),
@@ -389,7 +403,7 @@ export default function GarbageFeeDashboardPage() {
   };
 
   // Handle new business registration from the modal form
-  const handleRegisterBusiness = (data: NewBusinessData) => {
+  const handleRegisterBusiness = async (data: NewBusinessData) => {
     const wardName = data.ward.includes(" - ") ? data.ward.split(" - ")[0] : data.ward;
 
     const newRecord: BusinessFeeRecord = {
@@ -409,6 +423,27 @@ export default function GarbageFeeDashboardPage() {
     };
 
     setRecords((prev) => [newRecord, ...prev]);
+
+    // Send to backend API
+    try {
+      await createBusiness({
+        registrationNumber: data.registrationNumber,
+        businessName: data.businessName,
+        ownerName: data.ownerName,
+        ownerIdNumber: data.ownerIdNumber,
+        businessType: data.categoryName,
+        categorySinhalaName: data.categorySinhalaName,
+        categoryId: data.categoryId,
+        address: data.address,
+        contactNumber: data.contactNumber,
+        ward: wardName,
+        price: data.price,
+        feeYear: selectedYear,
+        status: "active",
+      });
+    } catch (err) {
+      console.warn("Backend registration error handled:", err);
+    }
 
     setToastMessage(
       `"${data.businessName}" registered successfully under "${data.categoryName}" with annual fee of ${formatLKR(data.price)}.`

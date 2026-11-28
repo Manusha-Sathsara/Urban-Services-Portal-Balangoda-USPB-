@@ -41,6 +41,7 @@ import {
   getEstablishedFee,
   type PaymentRecord,
 } from "../payment/mockData";
+import { fetchAnnualRecords } from "@/services/garbageFeeService";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -428,11 +429,28 @@ export default function AnnualPaymentRecordsPage() {
   const [page, setPage] = useState(1);
   const [selectedRecord, setSelectedRecord] = useState<AnnualRecordItem | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [apiRecords, setApiRecords] = useState<AnnualRecordItem[] | null>(null);
+
+  // Sync with backend API
+  useEffect(() => {
+    let active = true;
+    fetchAnnualRecords(selectedYear).then((res) => {
+      if (active && res && res.records && res.records.length > 0) {
+        setApiRecords(res.records);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedYear]);
 
   // ── Build all eligible annual records for selected year ───────────────────
   const annualRecords = useMemo(() => {
+    if (apiRecords && apiRecords.length > 0) {
+      return apiRecords;
+    }
     return buildAnnualRecords(MOCK_BUSINESSES, INITIAL_PAYMENT_RECORDS, selectedYear);
-  }, [selectedYear]);
+  }, [selectedYear, apiRecords]);
 
   // ── Summary statistics for the selected year ──────────────────────────────
   const stats = useMemo(() => {

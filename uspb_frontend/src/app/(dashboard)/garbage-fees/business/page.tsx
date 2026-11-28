@@ -37,6 +37,7 @@ import {
   getCategoryByName,
   formatLKR,
 } from "@/lib/businessCategories";
+import { fetchBusinesses, createBusiness } from "@/services/garbageFeeService";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -884,6 +885,19 @@ export default function BusinessManagementPage() {
   const [viewTarget, setViewTarget] = useState<Business | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Sync with backend API
+  useEffect(() => {
+    let active = true;
+    fetchBusinesses({ limit: 100 }).then((res) => {
+      if (active && res && res.businesses && res.businesses.length > 0) {
+        setBusinesses(res.businesses);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // ── Derived / filtered data ────────────────────────────────────────────
   const stats = useMemo(() => computeBusinessStats(businesses), [businesses]);
 
@@ -934,10 +948,15 @@ export default function BusinessManagementPage() {
     setPage(1);
   }, []);
 
-  const handleBusinessAdded = useCallback((newBusiness: Business) => {
+  const handleBusinessAdded = useCallback(async (newBusiness: Business) => {
     setBusinesses((prev) => [newBusiness, ...prev]);
     setDrawerOpen(false);
     setToast(`"${newBusiness.businessName}" has been registered successfully.`);
+    try {
+      await createBusiness(newBusiness);
+    } catch (err) {
+      console.warn("Backend sync failed:", err);
+    }
   }, []);
 
   const existingRegNumbers = useMemo(
