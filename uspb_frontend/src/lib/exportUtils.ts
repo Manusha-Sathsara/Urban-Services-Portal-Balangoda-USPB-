@@ -736,3 +736,223 @@ export function exportToPdf(payload: FinancialExportPayload): void {
   printWindow.document.write(html);
   printWindow.document.close();
 }
+
+/**
+ * Print-ready official Balangoda Urban Council PDF statement from live FinancialReportData.
+ */
+export function exportFinancialReportPdf(
+  report: {
+    summary: {
+      total_weight_kg: number;
+      total_points_earned: number;
+      student_redeemed_lkr: number;
+      school_payouts_lkr: number;
+      participating_schools: number;
+      completed_school_payouts: number;
+    };
+    schools: Array<{
+      school_code: string;
+      school_name: string;
+      active_students: number;
+      total_weight_kg: number;
+      total_points_earned: number;
+      student_redeemed_lkr: number;
+      school_paid_lkr: number;
+      outstanding_lkr: number;
+    }>;
+    school_payouts: Array<{
+      id: number;
+      school_name: string;
+      school_code: string;
+      amount_lkr: number;
+      payment_method: string;
+      reference_no: string;
+      status: string;
+      paid_at: string;
+    }>;
+  },
+  opts?: { schoolName?: string; startDate?: string; endDate?: string }
+): void {
+  const printWindow = window.open("", "_blank", "width=950,height=800");
+  if (!printWindow) {
+    alert("Please allow pop-ups in your browser to generate the official PDF statement.");
+    return;
+  }
+
+  const dateStr = new Date().toISOString().slice(0, 10);
+  const formatLKRStr = (amt: number) =>
+    `LKR ${amt.toLocaleString("en-LK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const scopeSchool = opts?.schoolName || "All Participating Schools";
+  const scopePeriod =
+    opts?.startDate || opts?.endDate
+      ? `${opts?.startDate || "Start"} to ${opts?.endDate || "Present"}`
+      : "All Dates";
+
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>USPB - School Waste Rewards Financial Statement (${dateStr})</title>
+  <style>
+    @page { size: A4 portrait; margin: 15mm; }
+    body { font-family: 'Segoe UI', Arial, sans-serif; color: #1c1917; margin: 0; padding: 10px; font-size: 11px; line-height: 1.4; }
+    .header { border-bottom: 2px solid #800000; padding-bottom: 10px; margin-bottom: 15px; display: flex; justify-content: space-between; align-items: flex-start; }
+    .council-title { font-size: 16px; font-weight: bold; color: #800000; text-transform: uppercase; letter-spacing: 0.5px; }
+    .sub-title { font-size: 12px; font-weight: 600; color: #44403c; margin-top: 2px; }
+    .report-meta { font-size: 10px; color: #78716c; text-align: right; }
+    .meta-badge { display: inline-block; background: #f5f5f4; border: 1px solid #d6d3d1; border-radius: 4px; padding: 3px 8px; font-size: 10px; font-weight: 600; margin-top: 4px; }
+    .section-title { font-size: 12px; font-weight: bold; color: #800000; border-bottom: 1px solid #e7e5e4; padding-bottom: 4px; margin: 15px 0 8px 0; text-transform: uppercase; letter-spacing: 0.5px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 15px; }
+    .kpi-box { border: 1px solid #e7e5e4; background: #fafaf9; border-radius: 6px; padding: 8px; }
+    .kpi-label { font-size: 9px; font-weight: bold; text-transform: uppercase; color: #78716c; }
+    .kpi-val { font-size: 13px; font-weight: bold; color: #1c1917; margin-top: 3px; font-family: monospace; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 12px; font-size: 10px; }
+    th { background: #800000; color: #ffffff; padding: 6px 8px; text-align: left; font-size: 9px; text-transform: uppercase; font-weight: bold; }
+    td { padding: 5px 8px; border-bottom: 1px solid #f5f5f4; }
+    tr:nth-child(even) td { background: #fafaf9; }
+    .text-right { text-align: right; }
+    .font-mono { font-family: monospace; }
+    .signoff-section { margin-top: 36px; display: flex; justify-content: space-between; page-break-inside: avoid; }
+    .sign-box { width: 30%; border-top: 1px dashed #78716c; padding-top: 5px; text-align: center; font-size: 10px; color: #44403c; }
+    @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="council-title">Balangoda Urban Council</div>
+      <div class="sub-title">3R Sampath Kendraya — School Waste Rewards Financial &amp; Payout Statement</div>
+      <div style="font-size: 10px; color: #57534e; margin-top: 2px;">
+        Health Division &bull; Sabaragamuwa Province, Sri Lanka
+      </div>
+    </div>
+    <div class="report-meta">
+      <div><strong>Date:</strong> ${escapeXml(dateStr)}</div>
+      <div><strong>Scope:</strong> ${escapeXml(scopeSchool)}</div>
+      <div class="meta-badge">Official Audit Statement</div>
+    </div>
+  </div>
+
+  <div style="margin-bottom: 12px; font-size: 10px; background: #f5f5f4; padding: 6px 10px; border-radius: 4px;">
+    <strong>Report Scope:</strong> School: <em>${escapeXml(scopeSchool)}</em> | Period: <em>${escapeXml(scopePeriod)}</em> | Participating Schools: <em>${report.schools.length}</em>
+  </div>
+
+  <div class="kpi-grid">
+    <div class="kpi-box">
+      <div class="kpi-label">Recycled Weight</div>
+      <div class="kpi-val">${report.summary.total_weight_kg.toFixed(2)} kg</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">Total Points Earned</div>
+      <div class="kpi-val">${report.summary.total_points_earned.toLocaleString("en-LK")} pts</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">Student Cash Redeemed</div>
+      <div class="kpi-val">${formatLKRStr(report.summary.student_redeemed_lkr)}</div>
+    </div>
+    <div class="kpi-box">
+      <div class="kpi-label">Council School Payouts</div>
+      <div class="kpi-val" style="color: #047857;">${formatLKRStr(report.summary.school_payouts_lkr)}</div>
+    </div>
+  </div>
+
+  <div class="section-title">School Financial Summary</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Code</th>
+        <th>School Name</th>
+        <th class="text-right">Students</th>
+        <th class="text-right">Weight (kg)</th>
+        <th class="text-right">Points</th>
+        <th class="text-right">Student Redeemed</th>
+        <th class="text-right">Council Paid</th>
+        <th class="text-right">Outstanding</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${
+        report.schools.length === 0
+          ? `<tr><td colspan="8" style="text-align:center;padding:12px;color:#78716c;">No school records found.</td></tr>`
+          : report.schools
+              .map(
+                (s) => `
+      <tr>
+        <td class="font-mono">${escapeXml(s.school_code)}</td>
+        <td><strong>${escapeXml(s.school_name)}</strong></td>
+        <td class="text-right">${s.active_students}</td>
+        <td class="text-right font-mono">${s.total_weight_kg.toFixed(2)}</td>
+        <td class="text-right font-mono">${s.total_points_earned.toLocaleString("en-LK")}</td>
+        <td class="text-right font-mono">${formatLKRStr(s.student_redeemed_lkr)}</td>
+        <td class="text-right font-mono" style="color:#047857;font-weight:bold;">${formatLKRStr(s.school_paid_lkr)}</td>
+        <td class="text-right font-mono" style="color:#800000;font-weight:bold;">${formatLKRStr(s.outstanding_lkr)}</td>
+      </tr>`
+              )
+              .join("")
+      }
+    </tbody>
+  </table>
+
+  <div class="section-title">Council School Payouts Ledger</div>
+  <table>
+    <thead>
+      <tr>
+        <th>Date</th>
+        <th>School</th>
+        <th>Method</th>
+        <th>Reference</th>
+        <th>Status</th>
+        <th class="text-right">Amount (LKR)</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${
+        report.school_payouts.length === 0
+          ? `<tr><td colspan="6" style="text-align:center;padding:12px;color:#78716c;">No council school payouts recorded yet.</td></tr>`
+          : report.school_payouts
+              .map(
+                (p) => `
+      <tr>
+        <td class="font-mono">${escapeXml(new Date(p.paid_at).toLocaleDateString("en-LK"))}</td>
+        <td><strong>${escapeXml(p.school_name)}</strong> (${escapeXml(p.school_code)})</td>
+        <td>${escapeXml(p.payment_method.toUpperCase())}</td>
+        <td class="font-mono">${escapeXml(p.reference_no || "—")}</td>
+        <td>${escapeXml(p.status.toUpperCase())}</td>
+        <td class="text-right font-mono" style="font-weight:bold;">${formatLKRStr(p.amount_lkr)}</td>
+      </tr>`
+              )
+              .join("")
+      }
+    </tbody>
+  </table>
+
+  <div class="signoff-section">
+    <div class="sign-box">
+      <strong>Prepared By</strong><br/>
+      Health Division / Rewards Officer<br/>
+      Balangoda Urban Council
+    </div>
+    <div class="sign-box">
+      <strong>Checked &amp; Verified By</strong><br/>
+      Accountant / Audit Officer<br/>
+      Balangoda Urban Council
+    </div>
+    <div class="sign-box">
+      <strong>Approved By</strong><br/>
+      Secretary / Chairman<br/>
+      Balangoda Urban Council
+    </div>
+  </div>
+
+  <script>
+    window.onload = function() {
+      setTimeout(function() { window.print(); }, 300);
+    };
+  </script>
+</body>
+</html>`;
+
+  printWindow.document.open();
+  printWindow.document.write(html);
+  printWindow.document.close();
+}

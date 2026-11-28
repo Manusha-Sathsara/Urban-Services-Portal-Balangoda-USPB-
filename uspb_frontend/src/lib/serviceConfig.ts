@@ -185,7 +185,7 @@ export const SCHOOLS_SERVICE_CONFIG: ServiceConfig = {
       group: "Badges & Reports",
     },
     {
-      name: "Financial Reports",
+      name: "Payouts & Reports",
       href: "/financial-reports",
       icon: "FileSpreadsheet",
       roles: ["TEACHER"],
@@ -215,7 +215,7 @@ export const SCHOOLS_SERVICE_CONFIG: ServiceConfig = {
       group: "Council Oversight",
     },
     {
-      name: "Financial Reports",
+      name: "Payouts & Reports",
       href: "/financial-reports",
       icon: "FileSpreadsheet",
       roles: ["GARBAGE_SUPERVISOR"],
@@ -278,7 +278,7 @@ export const ADMIN_SERVICE_CONFIG: ServiceConfig = {
       group: "School Waste Rewards",
     },
     {
-      name: "Financial Reports",
+      name: "Payouts & Reports",
       href: "/financial-reports",
       icon: "FileSpreadsheet",
       group: "School Waste Rewards",
