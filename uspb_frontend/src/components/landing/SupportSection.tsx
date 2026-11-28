@@ -72,7 +72,7 @@ export function SupportSection() {
             &#9743; Contact Municipal Desk
           </Link>
           <Link
-            href="#help"
+            href="/faq"
             className="btn-hover-fx block text-center rounded-[3px] text-[10.5px] font-semibold bg-[#eee] text-[#444] py-3 hover:bg-[#ddd]"
           >
             View Ratepayer FAQ Documentation

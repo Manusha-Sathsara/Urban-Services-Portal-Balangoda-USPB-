@@ -50,10 +50,22 @@ export function LandingFooter() {
             </h4>
             <ul className="list-none space-y-3">
               <li>Council By-Laws &amp; Health Directives</li>
-              <li>Right to Information (RTI) Officer</li>
-              <li>Official Gazette &amp; Public Notices</li>
+              <li>
+                <Link href="/rti" className="hover:text-[#fbbf24] transition-colors">
+                  Right to Information (RTI) Officer
+                </Link>
+              </li>
+              <li>
+                <Link href="/faq" className="hover:text-[#fbbf24] transition-colors">
+                  Ratepayer &amp; Public FAQ
+                </Link>
+              </li>
               <li>Annual Health Division Audit Reports</li>
-              <li>Citizen Charter &amp; Service Standards</li>
+              <li>
+                <Link href="/rti" className="hover:text-[#fbbf24] transition-colors">
+                  Citizen Charter &amp; Service Standards
+                </Link>
+              </li>
             </ul>
           </div>
 
@@ -74,21 +86,29 @@ export function LandingFooter() {
         {/* Bottom copyright row */}
         <div className="flex flex-col sm:flex-row justify-between items-center gap-3 mt-[30px] pt-4 border-t border-white/10 text-[10px]">
           <span>
-            &copy; 2025 Balangoda Urban Council, Sabaragamuwa Province, Sri Lanka. All Rights Reserved.
+            &copy; 2026 Balangoda Urban Council, Sabaragamuwa Province, Sri Lanka. All Rights Reserved.
           </span>
-          <div className="flex gap-6">
-            <Link href="#" className="hover:text-white transition-colors">
+          <div className="flex flex-wrap gap-6">
+            <Link href="/privacy-policy" className="hover:text-white transition-colors">
               Privacy Policy
             </Link>
-            <Link href="#" className="hover:text-white transition-colors">
+            <Link href="/terms" className="hover:text-white transition-colors">
               Terms of Public Service
             </Link>
-            <Link href="#" className="hover:text-white transition-colors">
+            <Link href="/accessibility" className="hover:text-white transition-colors">
               Accessibility Statement
             </Link>
-            <Link href="#" className="hover:text-white transition-colors">
-              Gov.lk Portal
+            <Link href="/rti" className="hover:text-white transition-colors">
+              RTI &amp; Charter
             </Link>
+            <a
+              href="https://www.gov.lk"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="hover:text-white transition-colors"
+            >
+              Gov.lk Portal
+            </a>
           </div>
         </div>
       </div>
