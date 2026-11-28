@@ -1,27 +1,41 @@
-# Testing Log, Decisions & Issue Tracker
+# Testing Summary, ADRs & Changelog
 
-## 1. Automated Backend Test Results (`go test -v -count=1 ./...`)
+## 1. Automated Verification Status
 
-| Package | Test Cases | Status | Verified Behavior |
-| :--- | :--- | :--- | :--- |
-| `internal/config` | `TestLoadRejectsShortJWTSecret`, `TestLoadRejectsPlaceholderInProduction`, `TestLoadValidConfigDefaults` | **PASS** | Rejects weak/placeholder `JWT_SECRET`, validates defaults |
-| `internal/middleware` | `TestJWTMiddleware_CookieAndBearerAndRevocation`, `TestRequireRolesAndSchoolScope`, `TestCSRFMiddleware` | **PASS** | Cookie & Bearer auth, revoked session -> 401, cross-school teacher -> 403, missing CSRF -> 403 |
-| `internal/modules/auth` | `TestLogin_SuccessAndLockout`, `TestRefresh_RotationAndReuseDetection`, `TestAdminCreateTeacherRequiresSchoolAndDeactivateRevokesSessions`, `TestHandler_LoginMeLogoutFlow` | **PASS** | Lockout after threshold, refresh rotation & reuse revocation, teacher `school_id` enforcement, login -> me -> 403 -> logout -> 401 |
+### Backend (`uspb_backend`)
+- `go test ./internal/config/... ./internal/middleware/... ./internal/modules/auth/... ./internal/modules/schoolrewards/...` — **PASS**
+- `go build ./...` — **PASS**
+- **Covered Suites:**
+  - `config`: Fail-fast environment validation and origin parsing.
+  - `middleware`: JWT signature validation, RBAC role guards, and Double-Submit CSRF checks.
+  - `auth`: Password hashing, login lockout, session creation/revocation, and refresh token rotation.
+  - `schoolrewards`: Waste category rate validation, badge milestone threshold evaluation & auto-sync, 1,000-point redemption block rules, and atomic points ledger concurrency/idempotency tests.
 
----
-
-## 2. Issues & Bugs Resolved During Development
-
-| Date | Area | Issue Found | Resolution |
-| :--- | :--- | :--- | :--- |
-| Oct 22 | Middleware | Original `jwt.go` used `Email` claim and hardcoded fallback `JWT_SECRET` | Replaced with `Username`, `SchoolID`, `SessionID` claims; moved secret validation to `config.Load()` |
-| Oct 29 | Auth Cookies | Original `api.ts` stored JWT in `localStorage` (XSS risk) | Migrated backend & frontend to `HttpOnly` cookies + `X-CSRF-Token` double-submit |
-| Nov 1 | Go Build | `fiber/middleware/limiter` failed compilation due to missing `github.com/tinylib/msgp/msgp` in `go.sum` | Ran `go get github.com/gofiber/fiber/v2/middleware/limiter@v2.52.15` and `go mod tidy` |
-| Nov 9 | Theme Sync | `feat/auth-module` had old Oct 14 green theme | Merged `origin/dev` to adopt Balangoda UC white/maroon/gold Figma theme |
-| Nov 13 | React Lint & SSR | `react-hooks/set-state-in-effect` in `auth.tsx` & `admin/page.tsx`; `useSearchParams()` in `login/page.tsx` | Refactored `useEffect` to async `.then()` callbacks; wrapped `LoginForm` in `<Suspense>` |
+### Frontend (`uspb_frontend`)
+- `npm run build` (Next.js 16.4.6 + Turbopack) — **PASS** (includes public portal, auth pages, admin, garbage fees, environmental certificates, school rewards, teacher workspace, financial reports, 404, and government compliance pages).
 
 ---
 
-## 3. Architectural Decisions
-- **ADR-001 (Cookie + CSRF vs. `localStorage` Bearer)**: Chose `HttpOnly` cookies for browser sessions to prevent XSS token theft, while retaining `Authorization: Bearer` support for `curl`/Postman API testing.
-- **ADR-002 (PostgreSQL RLS)**: Enabled `FORCE ROW LEVEL SECURITY` on `users`, `auth_sessions`, and `audit_logs` with transaction-local `set_config` via `database.WithRLS` so data isolation is enforced at the database layer as well as Go middleware.
+## 2. Architectural Decision Records (ADRs)
+
+1. **ADR-001 — Shared `point_transactions` Ledger with `SELECT ... FOR UPDATE`:**
+   - All collections (`COLLECTION_CREDIT`) and cash redemptions (`REDEMPTION_DEBIT`) lock the student row inside a PostgreSQL transaction before computing `available_points` and appending an immutable ledger entry. `idempotency_key` prevents double-submissions.
+2. **ADR-002 — Automatic Milestone Badge Synchronization:**
+   - Badges are never manually assigned; `SyncAllStudentBadges` / `SyncStudentBadges` evaluates `total_earned_points` against active `badge_definitions` whenever collections are recorded or badge thresholds change.
+3. **ADR-003 — Structured Class Management (`school_classes`):**
+   - Classes are modeled as first-class school-scoped records (`000009_school_classes`) rather than free-text strings alone, keeping teacher rosters organized and filterable.
+4. **ADR-004 — Dedicated Teacher Workspace (`/schools/teacher`):**
+   - Teachers land directly on `/schools/teacher` with Record Collection prioritized first, individual student cash payout entry, read-only badge tracking, financial reports, and class/student management—isolated to `assigned_school_id`.
+
+---
+
+## 3. Changelog (Recent Milestones)
+
+- **Nov 28, 2026:**
+  - Added custom `404` page (`not-found.tsx`) and real-world municipal public pages: `/faq`, `/rti` (RTI Act No. 12 of 2016 & Citizen Charter), `/privacy-policy`, `/terms`, and `/accessibility`.
+  - Updated `documentation/` (`SCHOOL_REWARDS_SYSTEM.md`, `ARCHITECTURE_AND_SECURITY.md`, `DATABASE_ERD.md`, `TESTING_AND_CHANGELOG.md`, `README.md`) and root `README.md`.
+- **Nov 27, 2026:**
+  - Merged School Waste Rewards (3R Sampath Kendraya) into `dev` (PR #11) and `master` (PR #12).
+  - Added `school_classes` CRUD (`/school-rewards/classes`), automatic student badge syncing (`/school-rewards/student-badges`), individual student payout entry, separated Admin module navigation, sticky sidebar layout, and landing-page serif font restoration.
+- **Nov 15–26, 2026:**
+  - Completed Auth & Security hardening (`uspb_app` RLS, HttpOnly cookies + CSRF, lockout), Admin staff/school/audit management, and Next.js 16 Turbopack instant-navigation compatibility fixes.

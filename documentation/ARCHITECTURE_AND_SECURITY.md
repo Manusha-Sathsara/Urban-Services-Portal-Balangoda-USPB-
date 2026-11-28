@@ -1,17 +1,40 @@
-# Architecture & Security Design
+# System Architecture & Security Design
 
-## 1. Modular Monolith Architecture
+## 1. High-Level Architecture (Modular Monolith)
 
 ```mermaid
-flowchart LR
-    Browser["Next.js Frontend (:3100)"] -->|HTTPS + HttpOnly Cookies + X-CSRF-Token| Fiber["Go Fiber API (:8080)"]
-    Fiber --> MW["Middleware: Recover, Logger, CORS, RateLimit, JWT, CSRF, RBAC"]
-    MW --> AuthMod["internal/modules/auth"]
-    MW --> GFMod["internal/modules/garbagefee"]
-    MW --> EnvMod["internal/modules/envcert"]
-    MW --> SRMod["internal/modules/schoolrewards"]
-    AuthMod --> RLS["database.WithRLS (SET LOCAL app.current_user_id / role)"]
-    RLS --> PG["PostgreSQL (uspb_auth_db, role: uspb_app)"]
+graph TB
+    subgraph Client ["Frontend (Next.js 16.4.6 App Router &bull; Port 3100)"]
+        PUB["Public Portal (/, /faq, /rti, /privacy-policy, /terms, /accessibility, 404)"]
+        UI["Authenticated Dashboards (/admin, /schools, /schools/teacher, /garbage-fees, /environmental)"]
+        AUTH_CTX["AuthContext + apiFetch (Cookie + CSRF)"]
+    end
+
+    subgraph Backend ["Backend (Go 1.24 + Fiber v2 &bull; Port 4000)"]
+        MW["CORS + Limiter + JWT + CSRF + RequireRoles"]
+        MOD_AUTH["Auth & Admin Module"]
+        MOD_GF["Garbage Fee Module"]
+        MOD_ENV["Environmental Certs Module"]
+        MOD_SR["School Rewards Module (Schools, Classes, Categories, Badges, Ledger)"]
+        CRON["Cron Jobs (Session & Rate Maintenance)"]
+    end
+
+    subgraph Data ["PostgreSQL Database (RLS Enforced)"]
+        DB[("PostgreSQL 16 (uspb_app role + 16 Tables)")]
+    end
+
+    PUB --> UI
+    UI --> AUTH_CTX
+    AUTH_CTX -->|HttpOnly Cookies + X-CSRF-Token| MW
+    MW --> MOD_AUTH
+    MW --> MOD_GF
+    MW --> MOD_ENV
+    MW --> MOD_SR
+    MOD_AUTH --> DB
+    MOD_GF --> DB
+    MOD_ENV --> DB
+    MOD_SR --> DB
+    CRON --> DB
 ```
 
 ---
@@ -20,40 +43,41 @@ flowchart LR
 
 ```mermaid
 sequenceDiagram
-    participant U as Staff Browser
-    participant API as Go Fiber (/api/v1/auth)
-    participant DB as PostgreSQL (RLS)
+    actor User
+    participant FE as Next.js Frontend
+    participant API as Go Fiber API
+    participant DB as PostgreSQL
 
-    U->>API: POST /auth/login {username, password}
-    API->>DB: WithRLS(auth_flow=true) -> Lookup user & verify bcrypt
-    API->>DB: Insert auth_sessions (hashed refresh token) + audit_logs
-    API-->>U: 200 OK + Set-Cookie: uspb_access_token (HttpOnly), uspb_refresh_token (HttpOnly), uspb_csrf_token
-    U->>API: GET /auth/me (Cookie: uspb_access_token)
-    API->>DB: IsSessionActive(session_id, user_id)
-    API-->>U: 200 OK {user}
-    U->>API: POST /auth/logout (Cookie + X-CSRF-Token)
-    API->>DB: Revoke session (revoked_at = NOW()) + audit_logs
-    API-->>U: 200 OK + Clear cookies
+    User->>FE: Submit credentials on /login
+    FE->>API: POST /api/v1/auth/login
+    API->>DB: Verify bcrypt hash & lockout window
+    DB-->>API: User record + assigned_school_id
+    API->>DB: Create session in auth_sessions
+    API-->>FE: Set-Cookie: access_token, refresh_token (HttpOnly) + csrf_token
+    FE->>API: Authenticated Mutation (X-CSRF-Token header)
+    API->>API: Validate JWT + Double-Submit CSRF + Role
+    API->>DB: SET LOCAL app.current_school_id (for TEACHER RLS)
+    API-->>FE: JSON Response
 ```
 
 ---
 
-## 3. Role-Based Access Control (RBAC) & School Isolation
+## 3. Role-Based Access Control (RBAC) Matrix
 
-| Role | Default Dashboard | Permitted Modules | Scope Constraint |
-| :--- | :--- | :--- | :--- |
-| `ADMIN` | `/admin` | Auth Admin (`/admin/users`, `/admin/audit-logs`), read summaries | System-wide |
-| `FEE_OFFICER` | `/garbage-fees` | Garbage Fee Management | Module-wide |
-| `ENV_OFFICER` | `/environmental` | Environmental Certificates | Module-wide |
-| `GARBAGE_SUPERVISOR` | `/schools` | School Waste Rewards (council-wide, rates, reports) | All schools |
-| `TEACHER` | `/schools` | School Waste Rewards (students, collections, payouts) | **Single assigned `school_id` only** |
+| Role | Default Dashboard | Permitted Modules & Scope |
+| :--- | :--- | :--- |
+| **`ADMIN`** | `/admin` | Full system administration (`/admin/staff`, `/admin/schools`, `/admin/audit-logs`, `/admin/settings`) plus Garbage Fees, Environmental Certificates, and School Waste Rewards. |
+| **`FEE_OFFICER`** | `/garbage-fees` | Commercial Garbage Fee registration, annual billing, and payment receipts. |
+| **`ENV_OFFICER`** | `/environmental` | Environmental Protection Certificate applications and PHI inspections. |
+| **`GARBAGE_SUPERVISOR`** | `/schools` | School registry, waste category rates (`/categories`), badge definitions (`/badges`), and municipal-wide financial reports (`/financial-reports`). |
+| **`TEACHER`** | `/schools/teacher` | Single-school isolated workspace: Record Collection, Redemptions & Payouts, Earned Student Badges, Financial Reports, Student Management, and Class Management. |
 
 ---
 
 ## 4. Key Security Controls
-1. **Least-Privilege Database Role**: Application connects as `uspb_app` (`NOSUPERUSER`, `NOCREATEDB`, `NOCREATEROLE`, `NOBYPASSRLS`) to isolated database `uspb_auth_db`.
-2. **PostgreSQL Row-Level Security (RLS)**: `FORCE ROW LEVEL SECURITY` enabled on `users`, `auth_sessions`, and `audit_logs`. Every repository call runs inside `database.WithRLS` which sets transaction-local `app.current_user_id`, `app.current_role`, and `app.auth_flow`.
-3. **No `localStorage` Tokens**: Access and refresh tokens are stored strictly in `HttpOnly` cookies; state-changing requests require a matching `X-CSRF-Token` header (double-submit cookie).
-4. **Refresh Token Rotation & Reuse Detection**: Each `/auth/refresh` rotates the opaque refresh token hash. Presenting a previously revoked refresh token revokes **all** active sessions for that user.
-5. **Brute-Force Protection**: IP-based rate limiting on `/auth/login` plus per-account lockout (`failed_login_attempts`, `locked_until`).
-6. **Fail-Fast Config**: `config.Load()` rejects missing or short (`< 32` chars) `JWT_SECRET` at startup.
+
+1. **Database Least Privilege & RLS:** Runtime queries execute under the non-superuser `uspb_app` PostgreSQL role with Row-Level Security policies enforcing school isolation for `TEACHER` accounts.
+2. **HttpOnly Cookie Auth + Double-Submit CSRF:** Tokens are never stored in `localStorage`. State-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) require matching `csrf_token` cookie and `X-CSRF-Token` header values.
+3. **Refresh Token Rotation & Server-Side Revocation:** Refresh tokens rotate on use; logout and administrative suspension immediately revoke sessions in `auth_sessions`.
+4. **Brute-Force Lockout & Rate Limiting:** IP-level Fiber rate limiting on `/api/v1/auth/login` combined with per-account failed-attempt tracking (`failed_login_attempts`, `locked_until`).
+5. **Fail-Fast Configuration (`config.Load()`):** The backend validates required environment variables (`JWT_SECRET`, database credentials, allowed origins) on startup and refuses to boot with insecure defaults.
