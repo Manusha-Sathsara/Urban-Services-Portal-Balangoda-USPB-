@@ -36,7 +36,7 @@ type User struct {
 	IsActive            bool       `db:"is_active" json:"is_active"`
 	MustChangePassword  bool       `db:"must_change_password" json:"must_change_password"`
 	FailedLoginAttempts int        `db:"failed_login_attempts" json:"-"`
-	LockedUntil         *time.Time `db:"locked_until" json:"-"`
+	LockedUntil         *time.Time `db:"locked_until" json:"locked_until,omitempty"`
 	CreatedAt           time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt           time.Time  `db:"updated_at" json:"updated_at"`
 }

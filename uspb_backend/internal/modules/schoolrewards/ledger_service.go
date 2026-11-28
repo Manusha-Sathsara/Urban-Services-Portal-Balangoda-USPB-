@@ -210,3 +210,50 @@ func (s *LedgerService) SyncAndListStudentBadges(ctx context.Context, actor Acto
 	}
 	return s.repo.SyncAndListStudentBadges(ctx, actor, scoped)
 }
+
+func (s *LedgerService) GetFinancialReport(ctx context.Context, actor ActorContext, filter FinancialReportFilter) (*FinancialReportResponse, error) {
+	scoped, err := resolveSchoolScope(actor, filter.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	filter.SchoolID = scoped
+	filter.StartDate = strings.TrimSpace(filter.StartDate)
+	filter.EndDate = strings.TrimSpace(filter.EndDate)
+	return s.repo.GetFinancialReport(ctx, actor, filter)
+}
+
+func (s *LedgerService) CreateSchoolPayout(ctx context.Context, actor ActorContext, req CreateSchoolPayoutRequest) (*SchoolPayout, error) {
+	if actor.Role != "GARBAGE_SUPERVISOR" && actor.Role != "ADMIN" {
+		return nil, ErrCrossSchoolForbidden
+	}
+	if req.SchoolID <= 0 {
+		return nil, fmt.Errorf("%w: school_id is required", ErrValidation)
+	}
+	if req.AmountLKR <= 0 {
+		return nil, fmt.Errorf("%w: amount_lkr must be greater than 0", ErrValidation)
+	}
+	req.AmountLKR = round2(req.AmountLKR)
+	req.PaymentMethod = strings.TrimSpace(req.PaymentMethod)
+	switch req.PaymentMethod {
+	case "cheque", "bank_transfer", "cash", "eco_grant":
+	default:
+		return nil, fmt.Errorf("%w: invalid payment_method (use cheque, bank_transfer, cash, or eco_grant)", ErrValidation)
+	}
+	req.ReferenceNo = strings.TrimSpace(req.ReferenceNo)
+	req.Notes = strings.TrimSpace(req.Notes)
+	return s.repo.CreateSchoolPayout(ctx, actor, req)
+}
+
+func (s *LedgerService) ReverseSchoolPayout(ctx context.Context, actor ActorContext, payoutID int, reason string) error {
+	if actor.Role != "GARBAGE_SUPERVISOR" && actor.Role != "ADMIN" {
+		return ErrCrossSchoolForbidden
+	}
+	if payoutID <= 0 {
+		return fmt.Errorf("%w: invalid payout_id", ErrValidation)
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return fmt.Errorf("%w: reversal reason is required", ErrValidation)
+	}
+	return s.repo.ReverseSchoolPayout(ctx, actor, payoutID, reason)
+}
