@@ -34,6 +34,14 @@ export default function AdminStaffPage() {
   const [resetTarget, setResetTarget] = useState<User | null>(null);
   const [resetPassword, setResetPassword] = useState("");
 
+  const [editTarget, setEditTarget] = useState<User | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editUsername, setEditUsername] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editRole, setEditRole] = useState<UserRole>("FEE_OFFICER");
+  const [editSchoolId, setEditSchoolId] = useState("");
+
   const loadData = useCallback(async () => {
     try {
       const [usersRes, schoolsRes] = await Promise.all([
@@ -127,8 +135,41 @@ export default function AdminStaffPage() {
     try {
       await api.post(`/admin/users/${u.id}/unlock`);
       setFeedback({ type: "ok", text: `Cleared login lockout for "${u.username}".` });
+      await loadData();
     } catch {
       setFeedback({ type: "err", text: "Failed to unlock account." });
+    }
+  };
+
+  const openEditUser = (u: User) => {
+    setEditTarget(u);
+    setEditName(u.name);
+    setEditUsername(u.username);
+    setEditEmail(u.email || "");
+    setEditPhone(u.phone || "");
+    setEditRole(u.role);
+    setEditSchoolId(u.school_id ? String(u.school_id) : "");
+  };
+
+  const handleUpdateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editTarget) return;
+    setFeedback(null);
+    try {
+      await api.patch(`/admin/users/${editTarget.id}`, {
+        name: editName.trim(),
+        username: editUsername.trim(),
+        email: editEmail.trim(),
+        phone: editPhone.trim(),
+        role: editRole,
+        school_id: editRole === "TEACHER" && editSchoolId ? Number(editSchoolId) : null,
+      });
+      setFeedback({ type: "ok", text: `Updated staff account "${editUsername.trim()}".` });
+      setEditTarget(null);
+      await loadData();
+    } catch (err) {
+      const msg = axios.isAxiosError<ApiResponse>(err) ? err.response?.data?.error : undefined;
+      setFeedback({ type: "err", text: msg || "Failed to update staff account." });
     }
   };
 
@@ -319,6 +360,108 @@ export default function AdminStaffPage() {
         </form>
       )}
 
+      {editTarget && (
+        <form
+          onSubmit={handleUpdateUser}
+          className="rounded-xl border border-[#dcc6c4] bg-white p-6 shadow-xs space-y-4"
+        >
+          <h3 className="font-serif text-base font-bold text-[#5a0000]">
+            Edit Staff Account — {editTarget.username}
+          </h3>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <label className="block text-xs font-semibold text-[#5a0000]">Full Name</label>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#dcc6c4] px-3 py-2 text-sm focus:border-[#800000] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5a0000]">Username</label>
+              <input
+                type="text"
+                required
+                value={editUsername}
+                onChange={(e) => setEditUsername(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#dcc6c4] px-3 py-2 text-sm focus:border-[#800000] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5a0000]">Email Address</label>
+              <input
+                type="email"
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#dcc6c4] px-3 py-2 text-sm focus:border-[#800000] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5a0000]">Phone Number</label>
+              <input
+                type="tel"
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#dcc6c4] px-3 py-2 text-sm focus:border-[#800000] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#5a0000]">Role</label>
+              <select
+                value={editRole}
+                onChange={(e) => setEditRole(e.target.value as UserRole)}
+                className="mt-1 w-full rounded-lg border border-[#dcc6c4] bg-white px-3 py-2 text-sm focus:border-[#800000] focus:outline-none"
+              >
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {editRole === "TEACHER" && (
+              <div>
+                <label className="block text-xs font-semibold text-[#5a0000]">
+                  Assigned School (Teachers Only)
+                </label>
+                <select
+                  required
+                  value={editSchoolId}
+                  onChange={(e) => setEditSchoolId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-[#dcc6c4] bg-white px-3 py-2 text-sm focus:border-[#800000] focus:outline-none"
+                >
+                  <option value="">Select a registered school...</option>
+                  {schools
+                    .filter((s) => s.is_active)
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.code})
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setEditTarget(null)}
+              className="rounded-lg border border-[#dcc6c4] px-4 py-2 text-xs font-semibold text-[#5a0000]"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="rounded-lg bg-[#800000] px-4 py-2 text-xs font-semibold text-white hover:bg-[#5a0000]"
+            >
+              Save Changes
+            </button>
+          </div>
+        </form>
+      )}
+
       {resetTarget && (
         <form
           onSubmit={handleResetPassword}
@@ -412,6 +555,9 @@ export default function AdminStaffPage() {
               ) : (
                 filteredUsers.map((u) => {
                   const teacherSchool = schoolBadgeForTeacher(u);
+                  const isLocked = Boolean(
+                    u.locked_until && new Date(u.locked_until).getTime() > Date.now()
+                  );
                   return (
                     <tr key={u.id} className="hover:bg-[#fcf8f7]">
                       <td className="px-4 py-3 font-medium text-[#1b1c1c]">{u.name}</td>
@@ -437,17 +583,34 @@ export default function AdminStaffPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3">
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-semibold ${
-                            u.is_active
-                              ? "bg-emerald-50 text-emerald-700"
-                              : "bg-red-50 text-[#800000]"
-                          }`}
-                        >
-                          {u.is_active ? "Active" : "Disabled"}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`rounded-full px-2 py-0.5 font-semibold ${
+                              u.is_active
+                                ? "bg-emerald-50 text-emerald-700"
+                                : "bg-red-50 text-[#800000]"
+                            }`}
+                          >
+                            {u.is_active ? "Active" : "Disabled"}
+                          </span>
+                          {isLocked && (
+                            <span
+                              title="Locked due to repeated failed login attempts"
+                              className="rounded-full bg-amber-100 px-2 py-0.5 font-semibold text-amber-800"
+                            >
+                              Locked
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(u)}
+                          className="rounded border border-[#dcc6c4] px-2 py-1 text-[11px] font-semibold text-[#5a0000] hover:bg-[#f0e0df]"
+                        >
+                          Edit
+                        </button>
                         <button
                           type="button"
                           onClick={() => setResetTarget(u)}
@@ -455,13 +618,16 @@ export default function AdminStaffPage() {
                         >
                           Reset PW
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleUnlock(u)}
-                          className="rounded border border-[#dcc6c4] px-2 py-1 text-[11px] font-semibold text-[#5a0000] hover:bg-[#f0e0df]"
-                        >
-                          Unlock
-                        </button>
+                        {isLocked && (
+                          <button
+                            type="button"
+                            onClick={() => void handleUnlock(u)}
+                            title="Clear failed-login lockout"
+                            className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                          >
+                            Unlock
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleToggleActive(u)}

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import axios from "axios";
 import { useAuth } from "@/lib/auth";
 import { StatCard } from "@/components/shared/StatCard";
 import {
@@ -54,6 +55,9 @@ export default function FinancialReportsPage() {
     user?.role === "ADMIN" || user?.role === "GARBAGE_SUPERVISOR";
 
   const [report, setReport] = useState<FinancialReportData>(EMPTY_REPORT);
+  const [schoolOptions, setSchoolOptions] = useState<
+    { school_id: number; school_name: string; school_code: string }[]
+  >([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -93,9 +97,21 @@ export default function FinancialReportsPage() {
           end_date: eDate || undefined,
         });
         setReport(data);
+        if (!sid && data.schools.length > 0) {
+          setSchoolOptions(
+            data.schools.map((s) => ({
+              school_id: s.school_id,
+              school_name: s.school_name,
+              school_code: s.school_code,
+            }))
+          );
+        }
       } catch (err: unknown) {
-        const msg =
-          err instanceof Error ? err.message : "Failed to load financial report";
+        const msg = axios.isAxiosError<{ error?: string }>(err)
+          ? err.response?.data?.error || err.message
+          : err instanceof Error
+            ? err.message
+            : "Failed to load financial report";
         setError(msg);
       } finally {
         setLoading(false);
@@ -272,7 +288,7 @@ export default function FinancialReportsPage() {
                 className="w-full rounded-lg border border-[#dcc6c4] bg-white px-3 py-2 text-sm text-[#4a4a4a]"
               >
                 <option value="">All Participating Schools</option>
-                {report.schools.map((s) => (
+                {(schoolOptions.length > 0 ? schoolOptions : report.schools).map((s) => (
                   <option key={s.school_id} value={s.school_id}>
                     {s.school_name} ({s.school_code})
                   </option>

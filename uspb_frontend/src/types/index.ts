@@ -17,6 +17,7 @@ export interface User {
   school_id?: number | null;
   is_active: boolean;
   must_change_password: boolean;
+  locked_until?: string | null;
   created_at: string;
   updated_at?: string;
 }
