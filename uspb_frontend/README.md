@@ -34,3 +34,11 @@ You can check out [the Next.js GitHub repository](https://github.com/vercel/next
 The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
 
 Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+
+
+## Quality Assurance
+This project uses Cypress for End-to-End (E2E) testing.
+To run the automated UI tests locally:
+1. Ensure the Next.js frontend (port 3100) and Go backend (port 3000) are running.
+2. Open a new terminal and run: `npx cypress open`
+3. Select **E2E Testing** -> **Chrome** -> `inspection.cy.ts`.
