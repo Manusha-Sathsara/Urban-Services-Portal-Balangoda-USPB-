@@ -19,6 +19,7 @@ func NewHandler(service Service) *Handler {
 func (h *Handler) RegisterRoutes(router fiber.Router) {
 	group := router.Group("/environmental-certs")
 	group.Get("/", h.List)
+	group.Get("/expiring-soon", h.ListExpiringSoon)
 	group.Get("/:id", h.GetByID)
 	group.Post("/", h.Create)
 	group.Post("/check-expiry", h.RunExpiryCheck)

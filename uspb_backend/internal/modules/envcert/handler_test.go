@@ -18,6 +18,11 @@ type mockService struct {
 	createErr      error
 	expiryCount    int64
 	expiryCheckErr error
+	expiringCerts  []EnvironmentalCert
+	expiringErr    error
+	lastDays       int
+	renewedCert    *EnvironmentalCert
+	renewErr       error
 }
 
 func (m *mockService) ListCerts() ([]EnvironmentalCert, error) {
@@ -53,11 +58,15 @@ func (m *mockService) ProcessMonthlyExpiryCheck() (int64, error) {
 }
 
 func (m *mockService) RenewCert(id string) (*EnvironmentalCert, error) {
-	return nil, nil
+	if m.renewErr != nil {
+		return nil, m.renewErr
+	}
+	return m.renewedCert, nil
 }
 
 func (m *mockService) ListExpiringSoon(days int) ([]EnvironmentalCert, error) {
-	return nil, nil
+	m.lastDays = days
+	return m.expiringCerts, m.expiringErr
 }
 
 func setupTestApp(svc Service) *fiber.App {
@@ -317,6 +326,168 @@ func TestHandler_RunExpiryCheck(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		if !strings.Contains(string(body), "expiry scan database error") {
 			t.Errorf("expected error message in response body, got %s", string(body))
+		}
+	})
+}
+
+func TestHandler_ListExpiringSoon(t *testing.T) {
+	t.Run("returns 200 OK with default 90-day window", func(t *testing.T) {
+		svc := &mockService{
+			expiringCerts: []EnvironmentalCert{
+				{
+					ID:               3,
+					BusinessName:     "Rathna Ayurveda Pharmacy",
+					OwnerName:        "D. M. Rathnayake",
+					OwnerNIC:         "197845612390",
+					ContactPhone:     "0714567890",
+					Address:          "No. 12, Barnes Ratwatte Mawatha, Balangoda",
+					BusinessCategory: "Healthcare & Clinics",
+					Status:           "APPROVED",
+				},
+			},
+		}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("GET", "/api/v1/environmental-certs/expiring-soon", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Errorf("expected status 200, got %d", resp.StatusCode)
+		}
+		if svc.lastDays != 90 {
+			t.Errorf("expected default 90 days, got %d", svc.lastDays)
+		}
+
+		body, _ := io.ReadAll(resp.Body)
+		if !strings.Contains(string(body), "Rathna Ayurveda Pharmacy") {
+			t.Errorf("expected response body to contain 'Rathna Ayurveda Pharmacy', got %s", string(body))
+		}
+	})
+
+	t.Run("passes custom days query parameter", func(t *testing.T) {
+		svc := &mockService{}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("GET", "/api/v1/environmental-certs/expiring-soon?days=30", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Errorf("expected status 200, got %d", resp.StatusCode)
+		}
+		if svc.lastDays != 30 {
+			t.Errorf("expected 30 days, got %d", svc.lastDays)
+		}
+	})
+
+	t.Run("returns 500 Internal Server Error when service fails", func(t *testing.T) {
+		svc := &mockService{expiringErr: errors.New("query failed")}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("GET", "/api/v1/environmental-certs/expiring-soon", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusInternalServerError {
+			t.Errorf("expected status 500, got %d", resp.StatusCode)
+		}
+	})
+}
+
+func TestHandler_Renew(t *testing.T) {
+	t.Run("returns 200 OK when certificate is renewed", func(t *testing.T) {
+		svc := &mockService{
+			renewedCert: &EnvironmentalCert{
+				ID:               4,
+				BusinessName:     "Kalthota Spice Mill",
+				OwnerName:        "W. A. Jayasena",
+				OwnerNIC:         "198212398765",
+				ContactPhone:     "0765432198",
+				Address:          "No. 74, Kalthota Road, Balangoda",
+				BusinessCategory: "Manufacturing & Tea",
+				Status:           "APPROVED",
+			},
+		}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("POST", "/api/v1/environmental-certs/4/renew", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Errorf("expected status 200, got %d", resp.StatusCode)
+		}
+
+		body, _ := io.ReadAll(resp.Body)
+		if !strings.Contains(string(body), "Certificate renewed successfully") {
+			t.Errorf("expected renewal success message, got %s", string(body))
+		}
+	})
+
+	t.Run("returns 400 Bad Request for non-numeric ID", func(t *testing.T) {
+		svc := &mockService{}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("POST", "/api/v1/environmental-certs/abc/renew", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusBadRequest {
+			t.Errorf("expected status 400, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("returns 400 Bad Request when certificate is not eligible", func(t *testing.T) {
+		svc := &mockService{
+			renewErr: errors.New("only approved or expired certificates are eligible for renewal"),
+		}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("POST", "/api/v1/environmental-certs/2/renew", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusBadRequest {
+			t.Errorf("expected status 400, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("returns 404 Not Found when certificate does not exist", func(t *testing.T) {
+		svc := &mockService{
+			renewErr: errors.New("sql: no rows in result set"),
+		}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("POST", "/api/v1/environmental-certs/999/renew", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusNotFound {
+			t.Errorf("expected status 404, got %d", resp.StatusCode)
+		}
+	})
+
+	t.Run("returns 500 Internal Server Error when renewal fails unexpectedly", func(t *testing.T) {
+		svc := &mockService{
+			renewErr: errors.New("database connection lost"),
+		}
+		app := setupTestApp(svc)
+
+		req := httptest.NewRequest("POST", "/api/v1/environmental-certs/4/renew", nil)
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("failed to execute request: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusInternalServerError {
+			t.Errorf("expected status 500, got %d", resp.StatusCode)
 		}
 	})
 }
