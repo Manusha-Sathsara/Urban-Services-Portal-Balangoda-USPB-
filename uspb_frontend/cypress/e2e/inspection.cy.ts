@@ -14,6 +14,6 @@ describe('Environmental Inspection Workflow', () => {
     });
 
     // 4. Click the submit button
-    cy.contains('button', 'Submit Inspection').click();
+cy.contains('button', 'Confirm & Submit Inspection').click();
   });
 });
