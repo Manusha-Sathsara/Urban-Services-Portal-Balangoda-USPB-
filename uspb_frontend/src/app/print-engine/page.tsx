@@ -1,8 +1,28 @@
 "use client";
 import { useEffect, useState } from 'react';
 
+/**
+ * Represents an Environmental Clearance Certificate within the USPB system.
+ * This interface strictly types the data returned from the Go backend
+ * to ensure the X/Y print calibration receives exact string lengths.
+ * 
+ * @property {number} id - The unique database identifier.
+ * @property {string} business_name - The registered name of the municipal business.
+ * @property {string} owner_name - The legal owner receiving the clearance.
+ * @property {string} inspection_date - ISO-8601 formatted date of the PHI visit.
+ * @property {string} status - Current state (must be APPROVED for printing).
+ */
+export interface EnvironmentalCertificate {
+  id: number;
+  business_name: string;
+  owner_name: string;
+  inspection_date: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  inspection_notes?: string;
+}
+
 export default function PrintEngine() {
-  const [certs, setCerts] = useState<any[]>([]);
+  const [certs, setCerts] = useState<EnvironmentalCertificate[]>([]);
 
   useEffect(() => {
     // Fetch only the APPROVED certificates from your Go backend

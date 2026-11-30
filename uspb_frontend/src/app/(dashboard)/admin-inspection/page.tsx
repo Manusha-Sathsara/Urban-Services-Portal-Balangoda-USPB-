@@ -1,6 +1,15 @@
 "use client";
 import { useState } from 'react';
 
+/**
+ * Environmental Inspection Approval Module
+ * 
+ * This component provides the UI for Public Health Inspectors (PHI) to 
+ * review and approve municipal environmental certificates. It connects directly
+ * to the Go backend via a PATCH request to update the PostgreSQL database.
+ * 
+ * @returns {JSX.Element} The interactive approval form layout.
+ */
 export default function InspectionApproval() {
   const [certId, setCertId] = useState('');
   const [status, setStatus] = useState('PENDING');
