@@ -61,8 +61,8 @@ export default function InspectionApproval() {
           />
         </div>
 
-        <button type="submit" className="bg-yellow-500 hover:bg-yellow-600 text-black font-bold py-2 px-4 rounded">
-          Submit Inspection
+        <button type="submit" className="bg-yellow-500 hover:bg-yellow-600 text-black font-bold py-2 px-4 rounded transition-all">
+             Confirm & Submit Inspection
         </button>
       </form>
     </div>
