@@ -6,6 +6,7 @@ export default function PrintEngine() {
 
   useEffect(() => {
     // Fetch only the APPROVED certificates from your Go backend
+    // These are queued for X/Y calibrated printing on official Gazette paper.
     fetch('http://localhost:3000/api/v1/environmental-certs/approved')
       .then(res => res.json())
       .then(data => {
