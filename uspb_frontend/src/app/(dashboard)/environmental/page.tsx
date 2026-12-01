@@ -207,6 +207,17 @@ export default function EnvironmentalCertsPage() {
     }
   };
 
+  const canRenewCert = (cert: EnvironmentalCert): boolean => {
+    const status = (cert.status || "").toUpperCase();
+    if (status === "EXPIRED" || status === "RENEWAL_DUE") return true;
+    if (status !== "APPROVED") return false;
+    if (expiringCerts.some((item) => item.id === cert.id)) return true;
+    if (!cert.expiry_date) return false;
+    const expiryMs = new Date(cert.expiry_date).getTime();
+    if (Number.isNaN(expiryMs)) return false;
+    return expiryMs - Date.now() <= 90 * 24 * 60 * 60 * 1000;
+  };
+
   const handleRenewCert = async (cert: EnvironmentalCert) => {
     setRenewingId(cert.id);
     try {
@@ -928,9 +939,7 @@ export default function EnvironmentalCertsPage() {
                             </td>
                            <td className="py-3.5 pl-2.5 text-right whitespace-nowrap">
                               <div className="inline-flex items-center justify-end gap-1.5">
-                                {["EXPIRED", "RENEWAL_DUE", "APPROVED"].includes(
-                                  (cert.status || "").toUpperCase()
-                                ) && (
+                                {canRenewCert(cert) && (
                                   <button
                                     type="button"
                                     disabled={renewingId === cert.id}
@@ -1213,9 +1222,7 @@ export default function EnvironmentalCertsPage() {
             </div>
 
             <div className="mt-5 flex items-center justify-end gap-2.5">
-              {["EXPIRED", "RENEWAL_DUE", "APPROVED"].includes(
-                (selectedCert.status || "").toUpperCase()
-              ) && (
+              {canRenewCert(selectedCert) && (
                 <button
                   type="button"
                   disabled={renewingId === selectedCert.id}
