@@ -134,6 +134,7 @@ export default function EnvironmentalCertsPage() {
   // Renewal & Expiring Soon state
   const [expiringCerts, setExpiringCerts] = useState<EnvironmentalCert[]>([]);
   const [renewingId, setRenewingId] = useState<number | null>(null);
+  const [scanningExpiry, setScanningExpiry] = useState<boolean>(false);
 
   const fetchCertificates = useCallback(async () => {
     setLoading(true);
@@ -231,6 +232,34 @@ export default function EnvironmentalCertsPage() {
       );
     } finally {
       setRenewingId(null);
+    }
+  };
+
+  const handleRunExpiryScan = async () => {
+    setScanningExpiry(true);
+    try {
+      const res = await fetch(`${apiBase}/environmental-certs/check-expiry`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || "Failed to run expiry scan");
+      }
+
+      const count =
+        typeof json.expired_count === "number"
+          ? json.expired_count
+          : json.data?.expired_count ?? 0;
+      setToastMessage(
+        `Expiry scan complete: ${count} certificate${count === 1 ? "" : "s"} flagged as EXPIRED.`
+      );
+      await fetchCertificates();
+    } catch (err) {
+      setToastMessage(
+        err instanceof Error ? err.message : "Error running expiry scan"
+      );
+    } finally {
+      setScanningExpiry(false);
     }
   };
 
@@ -596,6 +625,16 @@ export default function EnvironmentalCertsPage() {
                 </p>
               </div>
               <div className="flex items-center gap-2.5">
+                {activeTab === "renewals" && (
+                  <button
+                    type="button"
+                    disabled={scanningExpiry}
+                    onClick={handleRunExpiryScan}
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 transition"
+                  >
+                    {scanningExpiry ? "Scanning..." : "Run Expiry Scan"}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={fetchCertificates}
