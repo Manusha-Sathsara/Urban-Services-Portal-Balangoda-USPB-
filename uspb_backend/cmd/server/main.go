@@ -40,7 +40,7 @@ func main() {
 	app.Use(cors.New(cors.Config{
 		AllowOrigins:     strings.Join(cfg.AllowedOrigins, ","),
 		AllowCredentials: true,
-		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-CSRF-Token",
+		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-CSRF-Token, X-Requested-With, Cache-Control, Pragma",
 		AllowMethods:     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 	}))
 
@@ -69,14 +69,6 @@ func main() {
 		})
 	})
 
-	// Register Garbage Fee Management module (operates with DB or resilient fallback)
-	gfRepo := garbagefee.NewRepository(db)
-	gfService := garbagefee.NewService(gfRepo)
-	gfHandler := garbagefee.NewHandler(gfService)
-	gfHandler.RegisterRoutes(api)
-
-	// Register other module handlers if db is initialized
-	if db != nil {
 	api.Get("/ready", func(c *fiber.Ctx) error {
 		if db == nil {
 			return utils.ErrorResponse(c, fiber.StatusServiceUnavailable, "Database is not connected")
@@ -107,7 +99,10 @@ func main() {
 
 		// Garbage Fee Management
 		api.Use("/garbage-fees", jwtMW, csrfMW, middleware.RequireRoles(auth.RoleFeeOfficer, auth.RoleAdmin))
-		gfRepo := garbagefee.NewRepository(db)
+		gfRepo, err := garbagefee.NewRepositoryWithEnv(db, cfg.Env)
+		if err != nil {
+			log.Fatalf("GarbageFee repository initialization failed: %v", err)
+		}
 		gfService := garbagefee.NewService(gfRepo)
 		gfHandler := garbagefee.NewHandler(gfService)
 		gfHandler.RegisterRoutes(api)
