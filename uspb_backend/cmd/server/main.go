@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"log"
+	"os/signal"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/BalangodaUC/uspb_backend/internal/config"
 	"github.com/BalangodaUC/uspb_backend/internal/jobs"
@@ -30,6 +34,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("Configuration error: %v", err)
 	}
+	if len(cfg.BackupEncryptionKey) == 0 && cfg.Env != "production" {
+		log.Println("[WARN] BACKUP_ENCRYPTION_KEY is not set; backup encryption is disabled in development (required in production)")
+	}
 
 	app := fiber.New(fiber.Config{
 		AppName: "Urban Services Portal Balangoda (USPB) Backend",
@@ -44,15 +51,15 @@ func main() {
 		AllowMethods:     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 	}))
 
+	var jobRunner *jobs.JobRunner
 	db, err := database.ConnectPostgres()
 	if err != nil {
 		log.Printf("[WARN] PostgreSQL connection warning: %v.", err)
 	} else {
 		defer db.Close()
 
-		jobRunner := jobs.NewJobRunner(db)
+		jobRunner = jobs.NewJobRunner(db)
 		jobRunner.StartCronJobs()
-		defer jobRunner.Stop()
 	}
 
 	api := app.Group("/api/v1")
@@ -142,8 +149,28 @@ func main() {
 		ledgerHandler.RegisterRoutes(api)
 	}
 
-	log.Printf("Starting USPB Backend server on port :%s", cfg.Port)
-	if err := app.Listen(":" + cfg.Port); err != nil {
-		log.Fatalf("Server startup failed: %v", err)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	listenErr := make(chan error, 1)
+	go func() {
+		log.Printf("Starting USPB Backend server on port :%s", cfg.Port)
+		listenErr <- app.Listen(":" + cfg.Port)
+	}()
+
+	select {
+	case err := <-listenErr:
+		if err != nil {
+			log.Fatalf("Server startup failed: %v", err)
+		}
+	case <-ctx.Done():
+		log.Println("[INFO] Shutdown signal received, stopping background jobs and draining HTTP requests...")
+		if jobRunner != nil {
+			jobRunner.Stop()
+		}
+		if err := app.ShutdownWithTimeout(20 * time.Second); err != nil {
+			log.Printf("[WARN] Graceful HTTP shutdown error: %v", err)
+		}
+		log.Println("[INFO] USPB Backend shutdown complete")
 	}
 }
