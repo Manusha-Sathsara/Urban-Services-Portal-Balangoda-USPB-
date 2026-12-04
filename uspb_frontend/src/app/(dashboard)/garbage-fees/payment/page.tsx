@@ -35,6 +35,11 @@ import {
   type PaymentRecord,
   type Business,
 } from "./mockData";
+import {
+  fetchPayments,
+  recordPayment,
+  updatePayment,
+} from "@/services/garbageFeeService";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -1053,6 +1058,20 @@ export default function PaymentManagementPage() {
   const [viewingRecord, setViewingRecord] = useState<PaymentRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Sync with backend API
+  useEffect(() => {
+    let active = true;
+    const year = yearFilter === "all" ? undefined : yearFilter;
+    fetchPayments({ year, limit: 100 }).then((res) => {
+      if (active && res && res.payments && res.payments.length > 0) {
+        setRecords(res.payments);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [yearFilter]);
+
   // ── Derived Statistics ────────────────────────────────────────────────────
   // Uses the currently selected fee year for consistent metrics
   const stats = useMemo(
@@ -1131,7 +1150,7 @@ export default function PaymentManagementPage() {
     setDrawerOpen(true);
   };
 
-  const handleSavePayment = (savedRecord: PaymentRecord, isUpdate: boolean) => {
+  const handleSavePayment = async (savedRecord: PaymentRecord, isUpdate: boolean) => {
     if (isUpdate) {
       setRecords((prev) =>
         prev.map((r) => (r.id === savedRecord.id ? savedRecord : r))
@@ -1139,11 +1158,35 @@ export default function PaymentManagementPage() {
       setToastMessage(
         `Payment record for "${savedRecord.businessName}" updated successfully.`
       );
+      try {
+        await updatePayment(savedRecord.id, {
+          amount: savedRecord.amount,
+          status: savedRecord.status,
+          paymentDate: savedRecord.paymentDate,
+          receiptNumber: savedRecord.receiptNumber,
+          notes: savedRecord.notes,
+        });
+      } catch (err) {
+        console.warn("Backend payment update failed:", err);
+      }
     } else {
       setRecords((prev) => [savedRecord, ...prev]);
       setToastMessage(
         `Annual fee payment recorded for "${savedRecord.businessName}".`
       );
+      try {
+        await recordPayment({
+          businessId: savedRecord.businessId,
+          feeYear: savedRecord.feeYear,
+          amount: savedRecord.amount,
+          status: savedRecord.status,
+          paymentDate: savedRecord.paymentDate,
+          receiptNumber: savedRecord.receiptNumber,
+          notes: savedRecord.notes,
+        });
+      } catch (err) {
+        console.warn("Backend payment record failed:", err);
+      }
     }
     setDrawerOpen(false);
     setEditingRecord(null);

@@ -98,6 +98,102 @@ export interface GarbageFeeRecord {
   created_at: string;
 }
 
+// Full Garbage Fee Management Domain Models
+export interface Business {
+  id: string;
+  registrationNumber: string;
+  businessName: string;
+  ownerName: string;
+  ownerIdNumber?: string;
+  businessType: string;
+  categorySinhalaName?: string;
+  categoryId?: number;
+  price?: number;
+  ward?: string;
+  address: string;
+  contactNumber: string;
+  status: "active" | "inactive";
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  businessId: string;
+  businessName: string;
+  registrationNumber: string;
+  businessType: string;
+  feeYear: number;
+  amount: number;
+  status: "paid" | "unpaid";
+  paymentDate?: string;
+  receiptNumber?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface DashboardStats {
+  totalBusinesses: number;
+  paidBusinesses: number;
+  unpaidBusinesses: number;
+  totalCollected: number;
+  totalExpected?: number;
+  collectionRate?: number;
+}
+
+export interface BusinessFeeRecord {
+  id: string;
+  businessName: string;
+  ownerName?: string;
+  ownerIdNumber?: string;
+  businessType?: string;
+  categorySinhalaName?: string;
+  categoryId?: number;
+  address?: string;
+  contactNumber?: string;
+  ward: string;
+  feeYear: number;
+  feeAmount: number;
+  status: "paid" | "unpaid" | "overdue";
+  paymentDate?: string;
+}
+
+export interface AnnualRecordItem {
+  businessId: string;
+  registrationNumber: string;
+  businessName: string;
+  ownerName: string;
+  ownerIdNumber?: string;
+  address: string;
+  contactNumber: string;
+  businessType: string;
+  categorySinhalaName?: string;
+  feeYear: number;
+  amount: number;
+  paymentStatus: "paid" | "unpaid";
+  paymentDate?: string;
+  businessStatus: "active" | "inactive";
+  receiptNumber?: string;
+  notes?: string;
+}
+
+export interface DashboardResponse {
+  year: number;
+  availableYears: number[];
+  stats: DashboardStats;
+  records: BusinessFeeRecord[];
+  businessTypes: string[];
+}
+
+export interface AnnualRecordsResponse {
+  year: number;
+  availableYears: number[];
+  stats: DashboardStats;
+  records: AnnualRecordItem[];
+  total: number;
+}
+
 export interface EnvironmentalCert {
   id: string;
   business_name: string;

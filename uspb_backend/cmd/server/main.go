@@ -69,6 +69,14 @@ func main() {
 		})
 	})
 
+	// Register Garbage Fee Management module (operates with DB or resilient fallback)
+	gfRepo := garbagefee.NewRepository(db)
+	gfService := garbagefee.NewService(gfRepo)
+	gfHandler := garbagefee.NewHandler(gfService)
+	gfHandler.RegisterRoutes(api)
+
+	// Register other module handlers if db is initialized
+	if db != nil {
 	api.Get("/ready", func(c *fiber.Ctx) error {
 		if db == nil {
 			return utils.ErrorResponse(c, fiber.StatusServiceUnavailable, "Database is not connected")

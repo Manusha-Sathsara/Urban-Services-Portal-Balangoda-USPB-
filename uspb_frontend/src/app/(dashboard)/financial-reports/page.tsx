@@ -13,6 +13,7 @@ import {
 import {
   Coins,
   Download,
+  FileText,
   Landmark,
   Plus,
   Recycle,
@@ -20,6 +21,7 @@ import {
   Scale,
   X,
 } from "lucide-react";
+import { exportFinancialReportPdf } from "@/lib/exportUtils";
 
 const EMPTY_REPORT: FinancialReportData = {
   summary: {
@@ -233,6 +235,24 @@ export default function FinancialReportsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              const selected = schoolOptions.find(
+                (s) => String(s.school_id) === schoolId
+              );
+              exportFinancialReportPdf(report, {
+                schoolName: selected?.school_name,
+                startDate,
+                endDate,
+              });
+            }}
+            className="inline-flex items-center gap-2 rounded-lg border border-[#dcc6c4] bg-white px-4 py-2 text-sm font-semibold text-[#5a0000] hover:bg-[#f0e0df]"
+          >
+            <FileText className="h-4 w-4" />
+            Export PDF
+          </button>
+
           <button
             type="button"
             onClick={handleExportCsv}
