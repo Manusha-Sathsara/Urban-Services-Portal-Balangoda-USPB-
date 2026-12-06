@@ -2,8 +2,13 @@ package backups
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,4 +288,101 @@ func TestPostgresRepository_TryAdvisoryLock(t *testing.T) {
 		t.Fatalf("expected lock acquisition after unlock to succeed")
 	}
 	unlock3()
+}
+
+type stubLockConnector struct {
+	unlockVal   bool
+	unlockErr   error
+	closedCount atomic.Int32
+	connIDSeq   atomic.Int32
+}
+
+func (c *stubLockConnector) Connect(context.Context) (driver.Conn, error) {
+	return &stubLockConn{connector: c, id: c.connIDSeq.Add(1)}, nil
+}
+
+func (c *stubLockConnector) Driver() driver.Driver { return nil }
+
+type stubLockConn struct {
+	connector *stubLockConnector
+	id        int32
+}
+
+func (c *stubLockConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("not implemented")
+}
+func (c *stubLockConn) Begin() (driver.Tx, error) { return nil, errors.New("not implemented") }
+func (c *stubLockConn) Close() error {
+	c.connector.closedCount.Add(1)
+	return nil
+}
+
+func (c *stubLockConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	switch {
+	case strings.Contains(query, "pg_try_advisory_lock"):
+		return &stubBoolRows{val: true}, nil
+	case strings.Contains(query, "pg_advisory_unlock"):
+		if c.connector.unlockErr != nil {
+			return nil, c.connector.unlockErr
+		}
+		return &stubBoolRows{val: c.connector.unlockVal}, nil
+	default:
+		return nil, errors.New("unexpected query: " + query)
+	}
+}
+
+type stubBoolRows struct {
+	val  bool
+	done bool
+}
+
+func (r *stubBoolRows) Columns() []string { return []string{"result"} }
+func (r *stubBoolRows) Close() error      { return nil }
+func (r *stubBoolRows) Next(dest []driver.Value) error {
+	if r.done {
+		return io.EOF
+	}
+	r.done = true
+	dest[0] = r.val
+	return nil
+}
+
+func TestPostgresRepository_TryAdvisoryLock_DropsConnOnUnlockFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		unlockVal  bool
+		unlockErr  error
+		wantClosed int32
+	}{
+		{name: "unlock succeeds keeps pooled conn", unlockVal: true, wantClosed: 0},
+		{name: "unlock error drops pooled conn", unlockErr: errors.New("transient timeout"), wantClosed: 1},
+		{name: "unlock false drops pooled conn", unlockVal: false, wantClosed: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := &stubLockConnector{unlockVal: tc.unlockVal, unlockErr: tc.unlockErr}
+			sqlDB := sql.OpenDB(connector)
+			sqlDB.SetMaxOpenConns(1)
+			sqlDB.SetMaxIdleConns(1)
+			defer sqlDB.Close()
+
+			repo := NewPostgresRepository(sqlx.NewDb(sqlDB, "pgx"))
+			unlock, acquired, err := repo.TryAdvisoryLock(context.Background(), 88421001)
+			if err != nil {
+				t.Fatalf("TryAdvisoryLock failed: %v", err)
+			}
+			if !acquired {
+				t.Fatalf("expected acquired=true")
+			}
+
+			unlock()
+			// Calling unlock twice must be a no-op.
+			unlock()
+
+			if got := connector.closedCount.Load(); got != tc.wantClosed {
+				t.Fatalf("closed driver conns = %d, want %d", got, tc.wantClosed)
+			}
+		})
+	}
 }

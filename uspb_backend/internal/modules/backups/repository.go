@@ -3,6 +3,7 @@ package backups
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -475,7 +476,11 @@ func (r *PostgresRepository) TryAdvisoryLock(ctx context.Context, key int64) (fu
 		once.Do(func() {
 			unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = conn.ExecContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, key)
+			var unlocked bool
+			err := conn.QueryRowContext(unlockCtx, `SELECT pg_advisory_unlock($1)`, key).Scan(&unlocked)
+			if err != nil || !unlocked {
+				_ = conn.Raw(func(_ any) error { return driver.ErrBadConn })
+			}
 			_ = conn.Close()
 		})
 	}
