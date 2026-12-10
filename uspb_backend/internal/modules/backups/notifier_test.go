@@ -249,6 +249,95 @@ func TestNotifier_RefusesPlainSMTPForNonLoopback(t *testing.T) {
 	if isLoopbackHost("smtp.example.com") || isLoopbackHost("mail.balangoda.gov.lk") {
 		t.Error("non-loopback host misclassified as loopback")
 	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen fake non-loopback smtp: %v", err)
+	}
+	defer ln.Close()
+
+	var (
+		mu          sync.Mutex
+		sawMailCmd  bool
+		sawStartTLS bool
+	)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		reader := bufio.NewReader(conn)
+		write := func(line string) {
+			_, _ = io.WriteString(conn, line+"\r\n")
+		}
+		write("220 smtp.example.com ESMTP mock-no-tls")
+		for {
+			line, err := reader.ReadString('\n')
+			if err != nil {
+				return
+			}
+			upper := strings.ToUpper(strings.TrimRight(line, "\r\n"))
+			switch {
+			case strings.HasPrefix(upper, "EHLO"), strings.HasPrefix(upper, "HELO"):
+				write("250-smtp.example.com")
+				write("250 SIZE 10485760")
+			case strings.HasPrefix(upper, "STARTTLS"):
+				mu.Lock()
+				sawStartTLS = true
+				mu.Unlock()
+				write("502 Not implemented")
+			case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"), upper == "DATA":
+				mu.Lock()
+				sawMailCmd = true
+				mu.Unlock()
+				write("500 Should never reach")
+			case upper == "QUIT":
+				write("221 Bye")
+				return
+			default:
+				write("250 OK")
+			}
+		}
+	}()
+
+	n := NewNotifier(&config.Config{
+		SMTPHost:       "smtp.example.com",
+		SMTPPort:       587,
+		SMTPUser:       "alerts",
+		SMTPPassword:   "super-secret-smtp-pass",
+		AlertEmailFrom: "alerts@balangoda.gov.lk",
+		AlertEmailTo:   []string{"admin@balangoda.gov.lk"},
+	})
+	n.dialFn = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, ln.Addr().String())
+	}
+
+	err = n.SendAlert(context.Background(), "Test", "CRITICAL", "Must refuse plain SMTP")
+	<-done
+
+	if err == nil {
+		t.Fatal("SendAlert() to non-loopback plain SMTP succeeded, want refusal error")
+	}
+	if !strings.Contains(err.Error(), "refusing unencrypted plain SMTP") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(err.Error(), "super-secret-smtp-pass") {
+		t.Fatalf("SMTP error leaked password: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if sawStartTLS {
+		t.Error("client unexpectedly attempted STARTTLS when server did not advertise it")
+	}
+	if sawMailCmd {
+		t.Error("client sent MAIL/RCPT/DATA over refused unencrypted non-loopback SMTP")
+	}
 }
 
 func TestNotifier_WebhookNon2xxDoesNotLeakSecretURL(t *testing.T) {

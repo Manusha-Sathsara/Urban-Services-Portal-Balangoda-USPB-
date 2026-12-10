@@ -19,13 +19,13 @@ import (
 )
 
 const (
-	s3ServiceName       = "s3"
-	s3EmptyPayloadHash  = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	s3ServiceName        = "s3"
+	s3EmptyPayloadHash   = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 	s3DefaultContentType = "application/octet-stream"
-	s3ConnectTimeout    = 15 * time.Second
-	s3RequestTimeout    = 10 * time.Minute
-	s3HeaderTimeout     = 60 * time.Second
-	s3MaxErrorBodyBytes = 4096
+	s3ConnectTimeout     = 15 * time.Second
+	s3RequestTimeout     = 10 * time.Minute
+	s3HeaderTimeout      = 60 * time.Second
+	s3MaxErrorBodyBytes  = 4096
 )
 
 // OffsiteStore defines the strictly append-only off-site backup storage interface.

@@ -3,6 +3,7 @@ package backups
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
@@ -292,5 +293,134 @@ func TestS3Client_EncodesSpecialPathSegments(t *testing.T) {
 	want := "/my-bucket/sub%20dir/backup%20file%2B1.enc"
 	if gotRawURI != want {
 		t.Fatalf("request EscapedPath = %q, want %q", gotRawURI, want)
+	}
+}
+
+func TestS3Client_SigV4SignatureVector(t *testing.T) {
+	t.Parallel()
+
+	const (
+		region      = "auto"
+		bucket      = "my-bucket"
+		accessKey   = "AKIDEXAMPLE123"
+		secretKey   = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+		prefix      = "sub dir/"
+		key         = "backup file+1.enc"
+		contentType = "application/octet-stream"
+	)
+	fixedTime := time.Date(2026, 12, 10, 15, 10, 0, 0, time.UTC)
+	payload := []byte("sigv4-exact-vector-payload")
+	payloadSum := sha256.Sum256(payload)
+	payloadHash := hex.EncodeToString(payloadSum[:])
+
+	var (
+		gotAuth    string
+		gotDate    string
+		gotHash    string
+		gotHost    string
+		gotRawPath string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		gotDate = r.Header.Get("X-Amz-Date")
+		gotHash = r.Header.Get("X-Amz-Content-Sha256")
+		gotHost = r.Host
+		gotRawPath = r.URL.EscapedPath()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client, err := NewS3Client(srv.URL, region, bucket, accessKey, secretKey, prefix)
+	if err != nil {
+		t.Fatalf("NewS3Client() error = %v", err)
+	}
+	client.nowFn = func() time.Time { return fixedTime }
+
+	if err := client.PutObject(context.Background(), key, contentType, bytes.NewReader(payload), int64(len(payload))); err != nil {
+		t.Fatalf("PutObject() error = %v", err)
+	}
+
+	const wantAmzDate = "20261210T151000Z"
+	const wantDateStamp = "20261210"
+	const wantCanonicalURI = "/my-bucket/sub%20dir/backup%20file%2B1.enc"
+	wantHost := strings.TrimPrefix(srv.URL, "http://")
+
+	if gotDate != wantAmzDate {
+		t.Fatalf("X-Amz-Date = %q, want %q", gotDate, wantAmzDate)
+	}
+	if gotHash != payloadHash {
+		t.Fatalf("X-Amz-Content-Sha256 = %q, want %q", gotHash, payloadHash)
+	}
+	if gotHost != wantHost {
+		t.Fatalf("Host = %q, want %q", gotHost, wantHost)
+	}
+	if gotRawPath != wantCanonicalURI {
+		t.Fatalf("EscapedPath = %q, want %q", gotRawPath, wantCanonicalURI)
+	}
+
+	// Independent AWS SigV4 calculation matching the exact wire request.
+	canonicalHeaders := "content-type:" + contentType + "\n" +
+		"host:" + wantHost + "\n" +
+		"x-amz-content-sha256:" + payloadHash + "\n" +
+		"x-amz-date:" + wantAmzDate + "\n"
+	const signedHeaders = "content-type;host;x-amz-content-sha256;x-amz-date"
+	canonicalRequest := "PUT\n" +
+		wantCanonicalURI + "\n" +
+		"\n" +
+		canonicalHeaders + "\n" +
+		signedHeaders + "\n" +
+		payloadHash
+	canonReqSum := sha256.Sum256([]byte(canonicalRequest))
+	scope := wantDateStamp + "/" + region + "/s3/aws4_request"
+	stringToSign := "AWS4-HMAC-SHA256\n" +
+		wantAmzDate + "\n" +
+		scope + "\n" +
+		hex.EncodeToString(canonReqSum[:])
+
+	hmacBytes := func(k []byte, msg string) []byte {
+		m := hmac.New(sha256.New, k)
+		_, _ = m.Write([]byte(msg))
+		return m.Sum(nil)
+	}
+	kDate := hmacBytes([]byte("AWS4"+secretKey), wantDateStamp)
+	kRegion := hmacBytes(kDate, region)
+	kService := hmacBytes(kRegion, "s3")
+	kSigning := hmacBytes(kService, "aws4_request")
+	wantSig := hex.EncodeToString(hmacBytes(kSigning, stringToSign))
+	wantAuth := "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope + ", SignedHeaders=" + signedHeaders + ", Signature=" + wantSig
+
+	if gotAuth != wantAuth {
+		t.Fatalf("Authorization mismatch:\n got: %s\nwant: %s", gotAuth, wantAuth)
+	}
+
+	// Also verify fixed host/path against a precomputed independent SHA-256/HMAC-SHA256 vector
+	// (prevents shared-assumption errors between URL construction and test expectations).
+	const fixedHost = "s3.auto.example.test"
+	req, err := http.NewRequest(http.MethodPut, "https://"+fixedHost+wantCanonicalURI, nil)
+	if err != nil {
+		t.Fatalf("build fixed vector request: %v", err)
+	}
+	req.Host = fixedHost
+	req.Header.Set("Content-Type", contentType)
+	client.signRequest(req, wantCanonicalURI, payloadHash, fixedTime)
+
+	fixedCanon := "PUT\n" + wantCanonicalURI + "\n\n" +
+		"content-type:" + contentType + "\n" +
+		"host:" + fixedHost + "\n" +
+		"x-amz-content-sha256:" + payloadHash + "\n" +
+		"x-amz-date:" + wantAmzDate + "\n\n" +
+		signedHeaders + "\n" + payloadHash
+	fixedCanonSum := sha256.Sum256([]byte(fixedCanon))
+	fixedSTS := "AWS4-HMAC-SHA256\n" + wantAmzDate + "\n" + scope + "\n" + hex.EncodeToString(fixedCanonSum[:])
+	wantFixedSig := hex.EncodeToString(hmacBytes(kSigning, fixedSTS))
+	wantFixedAuth := "AWS4-HMAC-SHA256 Credential=" + accessKey + "/" + scope + ", SignedHeaders=" + signedHeaders + ", Signature=" + wantFixedSig
+	if got := req.Header.Get("Authorization"); got != wantFixedAuth {
+		t.Fatalf("fixed vector Authorization mismatch:\n got: %s\nwant: %s", got, wantFixedAuth)
+	}
+	// Independently computed with Python hashlib/hmac over the exact canonical request above.
+	const wantPythonSig = "ce03a735e44b959889079e140a49acc52f8697cd6e498357695a4e4047793dd4"
+	const wantPythonAuth = "AWS4-HMAC-SHA256 Credential=" + accessKey + "/20261210/auto/s3/aws4_request, SignedHeaders=" + signedHeaders + ", Signature=" + wantPythonSig
+	if got := req.Header.Get("Authorization"); got != wantPythonAuth {
+		t.Fatalf("fixed vector Authorization mismatch vs Python vector:\n got: %s\nwant: %s", got, wantPythonAuth)
 	}
 }

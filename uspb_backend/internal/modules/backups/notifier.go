@@ -47,6 +47,7 @@ type DefaultNotifier struct {
 	emailTo      []string
 	webhookURL   string
 	httpClient   *http.Client
+	dialFn       func(ctx context.Context, network, addr string) (net.Conn, error)
 	nowFn        func() time.Time
 }
 
@@ -215,7 +216,11 @@ func (n *DefaultNotifier) sendSMTP(ctx context.Context, title, severity, message
 		}
 		usedTLS = true
 	} else {
-		conn, err = dialer.DialContext(smtpCtx, "tcp", addr)
+		dialContext := dialer.DialContext
+		if n.dialFn != nil {
+			dialContext = n.dialFn
+		}
+		conn, err = dialContext(smtpCtx, "tcp", addr)
 		if err != nil {
 			return fmt.Errorf("SMTP dial failed: %w", err)
 		}
