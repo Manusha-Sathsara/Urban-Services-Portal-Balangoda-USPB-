@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/BalangodaUC/uspb_backend/internal/config"
 	"github.com/BalangodaUC/uspb_backend/pkg/utils"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // fakePGRunner implements PGRunner for deterministic unit tests.
@@ -108,10 +110,11 @@ func (f *fakePGRunner) ToolsAvailable() (bool, bool) {
 
 // fakeOffsiteStore implements append-only OffsiteStore in memory.
 type fakeOffsiteStore struct {
-	mu      sync.Mutex
-	objects map[string][]byte
-	failPut atomic.Bool
-	prefix  string
+	mu       sync.Mutex
+	objects  map[string][]byte
+	failPut  atomic.Bool
+	putCalls atomic.Int64
+	prefix   string
 }
 
 func newFakeOffsiteStore() *fakeOffsiteStore {
@@ -122,6 +125,7 @@ func newFakeOffsiteStore() *fakeOffsiteStore {
 }
 
 func (s *fakeOffsiteStore) PutObject(_ context.Context, key, _ string, body io.ReadSeeker, size int64) error {
+	s.putCalls.Add(1)
 	if s.failPut.Load() {
 		return errors.New("simulated offsite network outage")
 	}
@@ -626,5 +630,393 @@ func TestService_SendTestAlertUnconfiguredReturnsError(t *testing.T) {
 	svcNil, _, _, adminID2, _ := newTestBackupService(t, pg, nil, nil)
 	if err := svcNil.SendTestAlert(ctx, adminID2, "127.0.0.1"); !errors.Is(err, ErrNotConfigured) {
 		t.Fatalf("expected ErrNotConfigured for nil notifier, got %v", err)
+	}
+}
+
+func TestService_OffsiteOnlyRestoreAndPreRestoreSkipsInlineUpload(t *testing.T) {
+	pg := newFakePGRunner()
+	store := newFakeOffsiteStore()
+	svc, repo, cfg, adminID, password := newTestBackupService(t, pg, store, nil)
+	ctx := context.Background()
+
+	offsiteOn := true
+	if _, err := svc.UpdateSettings(ctx, adminID, UpdateSettingsRequest{OffsiteEnabled: &offsiteOn}, "127.0.0.1"); err != nil {
+		t.Fatalf("enable offsite: %v", err)
+	}
+
+	rec, err := svc.CreateBackup(ctx, TriggerManual, &adminID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+	if rec.OffsiteStatus != OffsiteSynced {
+		t.Fatalf("expected SYNCED offsite backup, got %s", rec.OffsiteStatus)
+	}
+
+	// Remove local archive & sidecar so restore must fetch strictly from off-site storage.
+	encPath, err := SafeJoinBackupDir(cfg.BackupLocalDir, rec.Filename)
+	if err != nil {
+		t.Fatalf("SafeJoinBackupDir: %v", err)
+	}
+	meta, err := ReadSidecar(encPath)
+	if err != nil {
+		t.Fatalf("ReadSidecar: %v", err)
+	}
+	if err := removeLocalArchiveAndSidecar(encPath); err != nil {
+		t.Fatalf("removeLocalArchiveAndSidecar: %v", err)
+	}
+	if err := repo.MarkLocalDeleted(ctx, rec.ID, false); err != nil {
+		t.Fatalf("MarkLocalDeleted: %v", err)
+	}
+
+	sidecarKey := rec.OffsiteKey + ".meta.json"
+	putSidecar := func(m BackupSidecarMeta) {
+		data, merr := json.Marshal(m)
+		if merr != nil {
+			t.Fatalf("marshal sidecar: %v", merr)
+		}
+		store.mu.Lock()
+		store.objects[sidecarKey] = data
+		store.mu.Unlock()
+	}
+
+	// 1. Missing off-site sidecar must fail closed.
+	store.mu.Lock()
+	delete(store.objects, sidecarKey)
+	store.mu.Unlock()
+	if _, _, err := svc.RestoreBackup(ctx, rec.ID, adminID, RestoreRequest{
+		Password:            password,
+		Confirmation:        "RESTORE",
+		AcknowledgeDowntime: true,
+	}, "127.0.0.1"); err == nil {
+		t.Fatalf("expected missing off-site sidecar to fail closed")
+	}
+
+	// 2. Newer schema in off-site sidecar -> ErrSchemaTooNew.
+	newer := *meta
+	newer.AppliedMigrations = append(append([]string(nil), meta.AppliedMigrations...), "000099_future.up.sql")
+	putSidecar(newer)
+	if _, _, err := svc.RestoreBackup(ctx, rec.ID, adminID, RestoreRequest{
+		Password:            password,
+		Confirmation:        "RESTORE",
+		AcknowledgeDowntime: true,
+	}, "127.0.0.1"); !errors.Is(err, ErrSchemaTooNew) {
+		t.Fatalf("expected ErrSchemaTooNew for off-site restore, got %v", err)
+	}
+
+	// 3. Empty applied_migrations in off-site sidecar -> ErrSchemaUpgradeRequired without UpgradeSchema.
+	emptyMig := *meta
+	emptyMig.AppliedMigrations = nil
+	putSidecar(emptyMig)
+	if _, _, err := svc.RestoreBackup(ctx, rec.ID, adminID, RestoreRequest{
+		Password:            password,
+		Confirmation:        "RESTORE",
+		AcknowledgeDowntime: true,
+		UpgradeSchema:       false,
+	}, "127.0.0.1"); !errors.Is(err, ErrSchemaUpgradeRequired) {
+		t.Fatalf("expected ErrSchemaUpgradeRequired for empty applied_migrations, got %v", err)
+	}
+
+	// 4. Older schema in off-site sidecar -> ErrSchemaUpgradeRequired without UpgradeSchema.
+	older := *meta
+	older.AppliedMigrations = []string{
+		"000001_init_schema.up.sql",
+		"000002_auth_security_and_rls.up.sql",
+	}
+	putSidecar(older)
+	if _, _, err := svc.RestoreBackup(ctx, rec.ID, adminID, RestoreRequest{
+		Password:            password,
+		Confirmation:        "RESTORE",
+		AcknowledgeDowntime: true,
+		UpgradeSchema:       false,
+	}, "127.0.0.1"); !errors.Is(err, ErrSchemaUpgradeRequired) {
+		t.Fatalf("expected ErrSchemaUpgradeRequired for older off-site schema, got %v", err)
+	}
+
+	// 5. Valid off-site restore with UpgradeSchema=true:
+	// - target is absent from DB after pg_restore (must be re-inserted cleanly as RESTORED)
+	// - PRE_RESTORE snapshot skips inline S3 upload (zero PutObject calls, stays OffsitePending)
+	svc.migrateFn = func(_ context.Context, _ string, _ []string) error { return nil }
+	pg.onRestore = func(_ context.Context, _ string) error {
+		repo.mu.Lock()
+		repo.records = make(map[uuid.UUID]BackupRecord)
+		repo.byFilename = make(map[string]uuid.UUID)
+		repo.mu.Unlock()
+		return nil
+	}
+	putsBefore := store.putCalls.Load()
+
+	restoredRec, _, err := svc.RestoreBackup(ctx, rec.ID, adminID, RestoreRequest{
+		Password:            password,
+		Confirmation:        "RESTORE",
+		AcknowledgeDowntime: true,
+		UpgradeSchema:       true,
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("valid off-site-only restore failed: %v", err)
+	}
+	if store.putCalls.Load() != putsBefore {
+		t.Fatalf("expected PRE_RESTORE to skip inline PutObject upload, putCalls before=%d after=%d", putsBefore, store.putCalls.Load())
+	}
+	if restoredRec.Status != StatusRestored {
+		t.Fatalf("expected restored record Status=RESTORED, got %s", restoredRec.Status)
+	}
+	afterTarget, err := repo.GetRecordByID(ctx, rec.ID)
+	if err != nil || afterTarget.Status != StatusRestored {
+		t.Fatalf("expected target re-inserted in repo as RESTORED, got rec=%+v err=%v", afterTarget, err)
+	}
+
+	allRecs, err := svc.ListBackups(ctx)
+	if err != nil {
+		t.Fatalf("ListBackups: %v", err)
+	}
+	var foundPreRestorePending bool
+	for _, r := range allRecs {
+		if r.TriggerType == TriggerPreRestore && r.OffsiteStatus == OffsitePending {
+			foundPreRestorePending = true
+		}
+	}
+	if !foundPreRestorePending {
+		t.Fatalf("expected PRE_RESTORE record to remain OffsitePending for background sync, recs=%+v", allRecs)
+	}
+
+	var foundAudit bool
+	for _, entry := range repo.AuditLogs() {
+		if entry.Action == "BACKUP_RESTORED" && entry.TargetID == rec.ID.String() {
+			foundAudit = true
+		}
+	}
+	if !foundAudit {
+		t.Fatalf("expected BACKUP_RESTORED audit log entry")
+	}
+}
+
+type fkSimRepo struct {
+	*MemoryRepository
+	failSettingsFKOnce bool
+	failAuditFKOnce    bool
+	failListMigrations error
+	settingsUpdatedBys []*int
+}
+
+func (r *fkSimRepo) ListSchemaMigrations(ctx context.Context) ([]string, error) {
+	if r.failListMigrations != nil {
+		return nil, r.failListMigrations
+	}
+	return r.MemoryRepository.ListSchemaMigrations(ctx)
+}
+
+func (r *fkSimRepo) SaveSettingsExact(ctx context.Context, s *BackupSettings) error {
+	r.settingsUpdatedBys = append(r.settingsUpdatedBys, cloneIntPtr(s.UpdatedBy))
+	if r.failSettingsFKOnce && s.UpdatedBy != nil {
+		r.failSettingsFKOnce = false
+		return &pgconn.PgError{Code: "23503", Message: "insert or update on table backup_settings violates foreign key constraint"}
+	}
+	return r.MemoryRepository.SaveSettingsExact(ctx, s)
+}
+
+func (r *fkSimRepo) WriteAuditLog(ctx context.Context, actorID *int, action, targetID, ip string, meta map[string]any) error {
+	if r.failAuditFKOnce && action == "BACKUP_RESTORED" && actorID != nil {
+		r.failAuditFKOnce = false
+		return &pgconn.PgError{Code: "23503", Message: "insert or update on table audit_logs violates foreign key constraint"}
+	}
+	return r.MemoryRepository.WriteAuditLog(ctx, actorID, action, targetID, ip, meta)
+}
+
+func TestService_RestoreFKRetries(t *testing.T) {
+	pg := newFakePGRunner()
+	svc, memRepo, _, adminID, password := newTestBackupService(t, pg, nil, nil)
+	wrapped := &fkSimRepo{
+		MemoryRepository:   memRepo,
+		failSettingsFKOnce: true,
+		failAuditFKOnce:    true,
+	}
+	svc.repo = wrapped
+	ctx := context.Background()
+
+	customCron := "45 3 * * *"
+	if _, err := svc.UpdateSettings(ctx, adminID, UpdateSettingsRequest{CronExpr: &customCron}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	rec, err := svc.CreateBackup(ctx, TriggerManual, &adminID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateBackup: %v", err)
+	}
+
+	if _, _, err := svc.RestoreBackup(ctx, rec.ID, adminID, RestoreRequest{
+		Password:            password,
+		Confirmation:        "RESTORE",
+		AcknowledgeDowntime: true,
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("RestoreBackup with simulated FK 23503 should succeed via retry: %v", err)
+	}
+
+	if len(wrapped.settingsUpdatedBys) != 2 || wrapped.settingsUpdatedBys[0] == nil || wrapped.settingsUpdatedBys[1] != nil {
+		t.Fatalf("expected SaveSettingsExact retry with UpdatedBy=nil, got calls=%+v", wrapped.settingsUpdatedBys)
+	}
+	afterSettings, err := svc.GetSettings(ctx)
+	if err != nil || afterSettings.CronExpr != "45 3 * * *" || afterSettings.UpdatedBy != nil {
+		t.Fatalf("expected live cron preserved with nil updated_by after FK retry, got %+v err=%v", afterSettings, err)
+	}
+
+	var foundAuditRetry bool
+	for _, entry := range memRepo.AuditLogs() {
+		if entry.Action == "BACKUP_RESTORED" && entry.ActorID == nil {
+			if orig, ok := entry.Meta["original_actor_user_id"].(int); ok && orig == adminID {
+				foundAuditRetry = true
+			}
+		}
+	}
+	if !foundAuditRetry {
+		t.Fatalf("expected BACKUP_RESTORED audit retry with actorID=nil and original_actor_user_id=%d, logs=%+v", adminID, memRepo.AuditLogs())
+	}
+}
+
+func TestService_CreateBackupPropagatesListSchemaMigrationsError(t *testing.T) {
+	pg := newFakePGRunner()
+	svc, memRepo, _, adminID, _ := newTestBackupService(t, pg, nil, nil)
+	svc.repo = &fkSimRepo{
+		MemoryRepository:   memRepo,
+		failListMigrations: errors.New("permission denied for table schema_migrations"),
+	}
+
+	if _, err := svc.CreateBackup(context.Background(), TriggerManual, &adminID, "127.0.0.1"); err == nil {
+		t.Fatalf("expected CreateBackup to propagate ListSchemaMigrations error")
+	}
+}
+
+func TestService_SaveUploadedBackupChecksNilPG(t *testing.T) {
+	svc, _, _, adminID, _ := newTestBackupService(t, nil, nil, nil)
+	_, err := svc.SaveUploadedBackup(context.Background(), bytes.NewReader([]byte("x")), 1, adminID, "127.0.0.1")
+	if !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("expected ErrNotConfigured when pg runner is nil, got %v", err)
+	}
+}
+
+func TestService_DeleteLocalBackupUnsyncedSoftDeletes(t *testing.T) {
+	pg := newFakePGRunner()
+	svc, repo, cfg, adminID, password := newTestBackupService(t, pg, nil, nil)
+	ctx := context.Background()
+
+	rec1, err := svc.CreateBackup(ctx, TriggerManual, &adminID, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateBackup rec1: %v", err)
+	}
+	if _, err := svc.CreateBackup(ctx, TriggerManual, &adminID, "127.0.0.1"); err != nil {
+		t.Fatalf("CreateBackup rec2: %v", err)
+	}
+
+	if err := svc.DeleteLocalBackup(ctx, rec1.ID, adminID, DeleteRequest{Password: password}, "127.0.0.1"); err != nil {
+		t.Fatalf("DeleteLocalBackup unsynced rec1: %v", err)
+	}
+	rec1Path, _ := SafeJoinBackupDir(cfg.BackupLocalDir, rec1.Filename)
+	if _, err := os.Stat(rec1Path); !os.IsNotExist(err) {
+		t.Fatalf("expected local archive deleted, stat err=%v", err)
+	}
+	after, err := repo.GetRecordByID(ctx, rec1.ID)
+	if err != nil {
+		t.Fatalf("GetRecordByID: %v", err)
+	}
+	if after.LocalPresent || after.DeletedAt == nil {
+		t.Fatalf("expected unsynced deleted record to be soft-deleted with local_present=false, got %+v", after)
+	}
+}
+
+func TestService_VerifyPrepareDownloadRetentionAndTestAlert(t *testing.T) {
+	pg := newFakePGRunner()
+	notifier := &fakeNotifier{configured: true, webhook: true}
+	svc, repo, cfg, adminID, password := newTestBackupService(t, pg, nil, notifier)
+	ctx := context.Background()
+
+	// Create 6 verified backups spaced across days, then verify, download, prune, and send test alert.
+	base := time.Date(2026, 12, 20, 10, 0, 0, 0, asiaColomboLocation())
+	var latest *BackupRecord
+	for i := 0; i < 6; i++ {
+		ts := base.Add(time.Duration(i) * 24 * time.Hour)
+		svc.nowFn = func() time.Time { return ts }
+		rec, err := svc.CreateBackup(ctx, TriggerManual, &adminID, "127.0.0.1")
+		if err != nil {
+			t.Fatalf("CreateBackup %d: %v", i, err)
+		}
+		latest = rec
+	}
+
+	// VerifyBackup success path.
+	verified, err := svc.VerifyBackup(ctx, latest.ID, adminID, "127.0.0.1")
+	if err != nil || verified.Status != StatusVerified {
+		t.Fatalf("VerifyBackup failed: rec=%+v err=%v", verified, err)
+	}
+
+	// PrepareDownload encrypted & decrypted success paths.
+	encPath, encName, encCT, encCleanup, err := svc.PrepareDownload(ctx, latest.ID, adminID, DownloadRequest{
+		Password: password,
+		Format:   "encrypted",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("PrepareDownload encrypted: %v", err)
+	}
+	if encName != latest.Filename || encCT != "application/octet-stream" {
+		t.Fatalf("unexpected encrypted download metadata: name=%q ct=%q", encName, encCT)
+	}
+	if _, err := os.Stat(encPath); err != nil {
+		t.Fatalf("encrypted download file missing: %v", err)
+	}
+	encCleanup()
+
+	decPath, decName, _, decCleanup, err := svc.PrepareDownload(ctx, latest.ID, adminID, DownloadRequest{
+		Password: password,
+		Format:   "decrypted",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("PrepareDownload decrypted: %v", err)
+	}
+	if !strings.HasSuffix(decName, ".dump") {
+		t.Fatalf("expected .dump filename for decrypted DB-only backup, got %q", decName)
+	}
+	decBytes, err := os.ReadFile(decPath)
+	if err != nil || !bytes.Equal(decBytes, pg.dumpPayload) {
+		t.Fatalf("decrypted download content mismatch: err=%v len=%d", err, len(decBytes))
+	}
+	decCleanup()
+	if _, err := os.Stat(decPath); !os.IsNotExist(err) {
+		t.Fatalf("expected temp decrypted file removed by cleanup, stat err=%v", err)
+	}
+
+	// RunRetentionCleanup success path: daily=1, weekly=0, monthly=0, min_keep=5 -> deletes oldest 1.
+	daily, weekly, monthly, minKeep := 1, 0, 0, 5
+	if _, err := svc.UpdateSettings(ctx, adminID, UpdateSettingsRequest{
+		DailyKeep:   &daily,
+		WeeklyKeep:  &weekly,
+		MonthlyKeep: &monthly,
+		MinKeep:     &minKeep,
+	}, "127.0.0.1"); err != nil {
+		t.Fatalf("UpdateSettings retention: %v", err)
+	}
+	deleted, skipped, err := svc.RunRetentionCleanup(ctx, &adminID, "127.0.0.1")
+	if err != nil || skipped != "" || len(deleted) != 1 {
+		t.Fatalf("expected 1 deleted backup from retention cleanup, deleted=%v skipped=%q err=%v", deleted, skipped, err)
+	}
+	deletedPath, _ := SafeJoinBackupDir(cfg.BackupLocalDir, deleted[0])
+	if _, err := os.Stat(deletedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected pruned local file deleted, stat err=%v", err)
+	}
+
+	// SendTestAlert success path.
+	if err := svc.SendTestAlert(ctx, adminID, "127.0.0.1"); err != nil {
+		t.Fatalf("SendTestAlert: %v", err)
+	}
+	notifier.mu.Lock()
+	sentCount := len(notifier.sent)
+	notifier.mu.Unlock()
+	if sentCount != 1 {
+		t.Fatalf("expected 1 test alert dispatched, got %d", sentCount)
+	}
+	var foundTestAlertAudit bool
+	for _, entry := range repo.AuditLogs() {
+		if entry.Action == "BACKUP_TEST_ALERT_SENT" {
+			foundTestAlertAudit = true
+		}
+	}
+	if !foundTestAlertAudit {
+		t.Fatalf("expected BACKUP_TEST_ALERT_SENT audit entry")
 	}
 }

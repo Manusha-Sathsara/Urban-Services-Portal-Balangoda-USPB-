@@ -229,7 +229,10 @@ func (s *Service) createBackupLocked(ctx context.Context, triggerType string, ac
 	}
 
 	pgVersion, _ := s.repo.PGVersion(ctx)
-	migrations, _ := s.repo.ListSchemaMigrations(ctx)
+	migrations, err := s.repo.ListSchemaMigrations(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list applied schema migrations: %w", err)
+	}
 
 	rec := &BackupRecord{
 		ID:             uuid.New(),
@@ -392,7 +395,8 @@ func (s *Service) createBackupLocked(ctx context.Context, triggerType string, ac
 	})
 
 	// Off-site outage must never fail a locally verified backup.
-	if rec.OffsiteStatus == OffsitePending && s.offsite != nil {
+	// Skip inline off-site upload during PRE_RESTORE so maintenance mode and emergency restore never stall on S3.
+	if rec.OffsiteStatus == OffsitePending && s.offsite != nil && triggerType != TriggerPreRestore {
 		if err := s.uploadRecordToOffsite(ctx, rec, finalEncPath, &meta); err != nil {
 			log.Printf("[WARN] Off-site upload deferred for %s: %v", rec.Filename, err)
 		}
@@ -685,7 +689,7 @@ func (s *Service) PrepareDownload(ctx context.Context, id uuid.UUID, actorID int
 		return "", "", "", nil, err
 	}
 
-	encPath, encCleanup, fetchedOffsite, err := s.materializeEncryptedFile(ctx, rec)
+	encPath, encCleanup, fetchedOffsite, err := s.materializeEncryptedFile(ctx, rec, false)
 	if err != nil {
 		return "", "", "", nil, err
 	}
@@ -758,6 +762,9 @@ func (s *Service) SaveUploadedBackup(ctx context.Context, r io.Reader, size int6
 	}
 	if r == nil {
 		return nil, errors.New("upload reader must not be nil")
+	}
+	if s.pg == nil {
+		return nil, fmt.Errorf("%w: PostgreSQL backup runner is not configured", ErrNotConfigured)
 	}
 
 	maxMB := s.cfg.BackupMaxUploadMB
@@ -834,9 +841,6 @@ func (s *Service) SaveUploadedBackup(ctx context.Context, r io.Reader, size int6
 		return nil, fmt.Errorf("uploaded backup failed payload validation: %w", err)
 	}
 
-	if s.pg == nil {
-		return nil, fmt.Errorf("%w: PostgreSQL backup runner is not configured", ErrNotConfigured)
-	}
 	tableCount, err := s.pg.VerifyArchive(ctx, dumpTmpPath)
 	if err != nil {
 		return nil, fmt.Errorf("uploaded backup failed pg_restore verification: %w", err)
@@ -1007,26 +1011,41 @@ func (s *Service) RestoreBackup(ctx context.Context, id uuid.UUID, actorID int, 
 		return nil, "", err
 	}
 
-	encPath, encCleanup, _, err := s.materializeEncryptedFile(ctx, target)
+	encPath, encCleanup, _, err := s.materializeEncryptedFile(ctx, target, true)
 	if err != nil {
 		return nil, "", err
 	}
 	defer encCleanup()
 
-	sidecar, _ := ReadSidecar(encPath)
+	bundled, err := ListBundledMigrations(s.cfg.MigrationsDir)
+	if err != nil {
+		return nil, "", fmt.Errorf("load bundled migrations for schema check: %w", err)
+	}
+	sidecar, sidecarErr := ReadSidecar(encPath)
 	var missingForward []string
-	if sidecar != nil && len(sidecar.AppliedMigrations) > 0 {
-		bundled, err := ListBundledMigrations(s.cfg.MigrationsDir)
-		if err != nil {
-			return nil, "", fmt.Errorf("load bundled migrations for schema check: %w", err)
+	if len(bundled) > 0 {
+		if sidecarErr != nil || sidecar == nil {
+			return nil, "", fmt.Errorf("cannot verify snapshot schema compatibility: backup sidecar metadata (.meta.json) is missing or unreadable: %w", sidecarErr)
 		}
-		var extraInSnapshot []string
-		missingForward, extraInSnapshot = CompareSchemas(sidecar.AppliedMigrations, bundled)
+		if len(sidecar.AppliedMigrations) == 0 {
+			if !req.UpgradeSchema {
+				return nil, "", fmt.Errorf("%w: snapshot does not record applied migrations; explicit upgrade_schema confirmation is required", ErrSchemaUpgradeRequired)
+			}
+			missingForward = append([]string(nil), bundled...)
+		} else {
+			var extraInSnapshot []string
+			missingForward, extraInSnapshot = CompareSchemas(sidecar.AppliedMigrations, bundled)
+			if len(extraInSnapshot) > 0 {
+				return nil, "", fmt.Errorf("%w: %s", ErrSchemaTooNew, strings.Join(extraInSnapshot, ", "))
+			}
+			if len(missingForward) > 0 && !req.UpgradeSchema {
+				return nil, "", fmt.Errorf("%w: %s", ErrSchemaUpgradeRequired, strings.Join(missingForward, ", "))
+			}
+		}
+	} else if sidecarErr == nil && sidecar != nil && len(sidecar.AppliedMigrations) > 0 {
+		_, extraInSnapshot := CompareSchemas(sidecar.AppliedMigrations, bundled)
 		if len(extraInSnapshot) > 0 {
 			return nil, "", fmt.Errorf("%w: %s", ErrSchemaTooNew, strings.Join(extraInSnapshot, ", "))
-		}
-		if len(missingForward) > 0 && !req.UpgradeSchema {
-			return nil, "", fmt.Errorf("%w: %s", ErrSchemaUpgradeRequired, strings.Join(missingForward, ", "))
 		}
 	}
 
@@ -1152,8 +1171,19 @@ func (s *Service) RestoreBackup(ctx context.Context, id uuid.UUID, actorID int, 
 	}
 
 	restoredRec, err := s.repo.GetRecordByID(ctx, target.ID)
-	if err != nil {
-		restoredRec = target
+	if errors.Is(err, ErrNotFound) {
+		upserted := *target
+		upserted.Status = StatusRestored
+		upserted.LastError = ""
+		if upserted.SchemaTableCount == 0 {
+			upserted.SchemaTableCount = tableCount
+		}
+		if upsertErr := s.repo.UpsertFromSidecar(ctx, &upserted); upsertErr != nil {
+			return nil, stagingDir, fmt.Errorf("re-insert restored backup record: %w", upsertErr)
+		}
+		restoredRec = &upserted
+	} else if err != nil {
+		return nil, stagingDir, fmt.Errorf("reload backup record after restore: %w", err)
 	}
 	restoredRec.Status = StatusRestored
 	restoredRec.LastError = ""
@@ -1164,14 +1194,24 @@ func (s *Service) RestoreBackup(ctx context.Context, id uuid.UUID, actorID int, 
 		return nil, stagingDir, fmt.Errorf("mark backup record RESTORED: %w", err)
 	}
 
-	_ = s.repo.WriteAuditLog(ctx, &actorPtr, "BACKUP_RESTORED", target.ID.String(), ip, map[string]any{
+	auditMeta := map[string]any{
 		"filename":              target.Filename,
 		"pre_restore_backup_id": preRestoreRec.ID.String(),
 		"pre_restore_filename":  preRestoreRec.Filename,
 		"schema_upgraded":       len(missingForward) > 0,
 		"applied_migrations":    missingForward,
 		"staging_dir":           stagingDir,
-	})
+	}
+	if auditErr := s.repo.WriteAuditLog(ctx, &actorPtr, "BACKUP_RESTORED", target.ID.String(), ip, auditMeta); auditErr != nil {
+		if isForeignKeyViolation(auditErr) {
+			auditMeta["original_actor_user_id"] = actorPtr
+			if retryErr := s.repo.WriteAuditLog(ctx, nil, "BACKUP_RESTORED", target.ID.String(), ip, auditMeta); retryErr != nil {
+				log.Printf("[WARN] Failed to write BACKUP_RESTORED audit log (retry without actor_user_id): %v", retryErr)
+			}
+		} else {
+			log.Printf("[WARN] Failed to write BACKUP_RESTORED audit log: %v", auditErr)
+		}
+	}
 	return restoredRec, stagingDir, nil
 }
 
@@ -1197,6 +1237,9 @@ func (s *Service) reconcileSidecarsLocked(ctx context.Context) error {
 		}
 		return fmt.Errorf("read backup directory for sidecar reconciliation: %w", err)
 	}
+
+	settings, _ := s.repo.GetSettings(ctx)
+	offsiteEnabled := s.offsite != nil && settings != nil && settings.OffsiteEnabled
 
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
@@ -1232,6 +1275,8 @@ func (s *Service) reconcileSidecarsLocked(ctx context.Context) error {
 		offsiteStatus := OffsiteDisabled
 		if meta.OffsiteKey != "" {
 			offsiteStatus = OffsiteSynced
+		} else if offsiteEnabled {
+			offsiteStatus = OffsitePending
 		}
 		trigger := normalizeTriggerType(meta.TriggerType)
 		rec := &BackupRecord{
@@ -1625,7 +1670,7 @@ func (s *Service) decryptFileToPath(encPath, outPath string) (plainBytes int64, 
 	return plainBytes, plainSHA, nil
 }
 
-func (s *Service) materializeEncryptedFile(ctx context.Context, rec *BackupRecord) (encPath string, cleanup func(), fetchedOffsite bool, err error) {
+func (s *Service) materializeEncryptedFile(ctx context.Context, rec *BackupRecord, requireSidecar bool) (encPath string, cleanup func(), fetchedOffsite bool, err error) {
 	noop := func() {}
 	if rec.LocalPresent {
 		p, pathErr := SafeJoinBackupDir(s.cfg.BackupLocalDir, rec.Filename)
@@ -1647,9 +1692,14 @@ func (s *Service) materializeEncryptedFile(ctx context.Context, rec *BackupRecor
 			return "", noop, false, err
 		}
 		tmpPath := tmpFile.Name()
+		sidecarTmpPath := tmpPath + ".meta.json"
+		cleanupAll := func() {
+			_ = os.Remove(tmpPath)
+			_ = os.Remove(sidecarTmpPath)
+		}
 		if err := tmpFile.Chmod(0o600); err != nil {
 			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
+			cleanupAll()
 			return "", noop, false, err
 		}
 		key := rec.OffsiteKey
@@ -1658,14 +1708,33 @@ func (s *Service) materializeEncryptedFile(ctx context.Context, rec *BackupRecor
 		}
 		if err := s.offsite.GetObject(ctx, key, tmpFile); err != nil {
 			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
+			cleanupAll()
 			return "", noop, false, fmt.Errorf("download backup from off-site storage: %w", err)
 		}
 		if err := tmpFile.Close(); err != nil {
-			_ = os.Remove(tmpPath)
+			cleanupAll()
 			return "", noop, false, err
 		}
-		return tmpPath, func() { _ = os.Remove(tmpPath) }, true, nil
+
+		// Fetch sidecar manifest so off-site-only restores never bypass schema compatibility checks.
+		sidecarFile, err := os.OpenFile(sidecarTmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+		if err != nil {
+			cleanupAll()
+			return "", noop, false, fmt.Errorf("create temp sidecar file for off-site download: %w", err)
+		}
+		sidecarErr := s.offsite.GetObject(ctx, key+".meta.json", sidecarFile)
+		closeErr := sidecarFile.Close()
+		if sidecarErr != nil || closeErr != nil {
+			_ = os.Remove(sidecarTmpPath)
+			if requireSidecar {
+				cleanupAll()
+				if sidecarErr != nil {
+					return "", noop, false, fmt.Errorf("download backup sidecar metadata (.meta.json) from off-site storage: %w", sidecarErr)
+				}
+				return "", noop, false, fmt.Errorf("close temp sidecar file for off-site download: %w", closeErr)
+			}
+		}
+		return tmpPath, cleanupAll, true, nil
 	}
 
 	return "", noop, false, ErrNotFound
