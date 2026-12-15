@@ -166,3 +166,32 @@ func TestLoad_OffsiteConfiguredCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestLoad_BackupKeyRejectsSecretReuse(t *testing.T) {
+	reusedHex := strings.Repeat("ab", 32)
+	cases := []struct {
+		name      string
+		jwtSecret string
+		dbPass    string
+		backupDB  string
+	}{
+		{"matches JWT_SECRET", reusedHex, "other-db-pass", "other-backup-pass"},
+		{"matches DB_PASSWORD", strings.Repeat("x", 32), reusedHex, "other-backup-pass"},
+		{"matches BACKUP_DB_PASSWORD", strings.Repeat("x", 32), "other-db-pass", reusedHex},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("APP_ENV", "development")
+			t.Setenv("JWT_SECRET", tc.jwtSecret)
+			t.Setenv("DB_PASSWORD", tc.dbPass)
+			t.Setenv("BACKUP_DB_PASSWORD", tc.backupDB)
+			t.Setenv("BACKUP_ENCRYPTION_KEY", reusedHex)
+
+			if _, err := Load(); err == nil {
+				t.Fatalf("expected error when BACKUP_ENCRYPTION_KEY %s, got nil", tc.name)
+			}
+		})
+	}
+}
+

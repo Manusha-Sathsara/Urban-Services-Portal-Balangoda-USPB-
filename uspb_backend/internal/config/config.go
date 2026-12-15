@@ -111,6 +111,7 @@ func Load() (*Config, error) {
 
 	dbUser := getEnv("DB_USER", "uspb_app")
 	dbPassword := os.Getenv("DB_PASSWORD")
+	backupDBPassword := os.Getenv("BACKUP_DB_PASSWORD")
 
 	restoreDBUser := getEnv("BACKUP_RESTORE_DB_USER", dbUser)
 	restoreDBPassword := os.Getenv("BACKUP_RESTORE_DB_PASSWORD")
@@ -126,6 +127,11 @@ func Load() (*Config, error) {
 			return nil, fmt.Errorf("BACKUP_ENCRYPTION_KEY must be set to 64 hex characters (32 bytes) in production")
 		}
 	} else {
+		if backupKeyHex == jwtSecret ||
+			(dbPassword != "" && backupKeyHex == dbPassword) ||
+			(backupDBPassword != "" && backupKeyHex == backupDBPassword) {
+			return nil, fmt.Errorf("BACKUP_ENCRYPTION_KEY must not reuse JWT_SECRET, DB_PASSWORD, or BACKUP_DB_PASSWORD")
+		}
 		decoded, err := hex.DecodeString(backupKeyHex)
 		if err != nil || len(decoded) != 32 {
 			return nil, fmt.Errorf("BACKUP_ENCRYPTION_KEY must be exactly 64 hex characters (32 bytes)")
@@ -157,7 +163,7 @@ func Load() (*Config, error) {
 
 		BackupLocalDir:          getEnv("BACKUP_LOCAL_DIR", "./data/backups"),
 		BackupDBUser:            getEnv("BACKUP_DB_USER", "uspb_backup"),
-		BackupDBPassword:        os.Getenv("BACKUP_DB_PASSWORD"),
+		BackupDBPassword:        backupDBPassword,
 		BackupRestoreDBUser:     restoreDBUser,
 		BackupRestoreDBPassword: restoreDBPassword,
 		BackupEncryptionKey:     backupKey,
