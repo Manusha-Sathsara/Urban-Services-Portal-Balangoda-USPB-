@@ -83,7 +83,14 @@ export const backupService = {
 
     const rawHeader = res.headers["content-disposition"];
     const headerValue = typeof rawHeader === "string" ? rawHeader : undefined;
-    const filename = extractDownloadFilename(headerValue, fallbackFilename);
+    const normalizedFallback =
+      payload.format === "decrypted"
+        ? `${fallbackFilename
+            .replace(/\.uspb\.enc$/i, "")
+            .replace(/\.enc$/i, "")
+            .replace(/\.dump$/i, "")}.dump`
+        : fallbackFilename;
+    const filename = extractDownloadFilename(headerValue, normalizedFallback);
 
     const blobUrl = URL.createObjectURL(res.data);
     try {

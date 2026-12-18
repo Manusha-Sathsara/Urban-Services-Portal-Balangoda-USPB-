@@ -24,6 +24,7 @@ import {
   BackupSettings,
   BackupSettingsStatus,
   BackupStorageSummary,
+  HealthWarning,
   SystemHealthReport,
 } from "@/types";
 import {
@@ -127,10 +128,46 @@ export default function AdminBackupsPage() {
       setSettingsStatus(settingsRes.status);
       setHealth(healthRes);
       if (notifyBanner) {
-        window.dispatchEvent(new Event(HEALTH_UPDATED_EVENT));
+        window.dispatchEvent(
+          new CustomEvent<HealthWarning[]>(HEALTH_UPDATED_EVENT, {
+            detail: healthRes.warnings || [],
+          })
+        );
       }
     },
     [applySettingsToForm]
+  );
+
+  const refreshAfterSuccess = useCallback(
+    async (
+      successText: string,
+      options?: {
+        type?: "ok" | "warn";
+        title?: string;
+        stagingDir?: string;
+        showSignIn?: boolean;
+      }
+    ) => {
+      try {
+        await refreshAll();
+        setFeedback({
+          type: options?.type || "ok",
+          title: options?.title,
+          text: successText,
+          stagingDir: options?.stagingDir,
+          showSignIn: options?.showSignIn,
+        });
+      } catch {
+        setFeedback({
+          type: "warn",
+          title: options?.title,
+          text: `${successText} Action completed, but the list could not refresh — please reload.`,
+          stagingDir: options?.stagingDir,
+          showSignIn: options?.showSignIn,
+        });
+      }
+    },
+    [refreshAll]
   );
 
   useEffect(() => {
@@ -147,6 +184,11 @@ export default function AdminBackupsPage() {
         applySettingsToForm(settingsRes.settings);
         setSettingsStatus(settingsRes.status);
         setHealth(healthRes);
+        window.dispatchEvent(
+          new CustomEvent<HealthWarning[]>(HEALTH_UPDATED_EVENT, {
+            detail: healthRes.warnings || [],
+          })
+        );
       })
       .catch(async (err) => {
         if (!active) return;
@@ -183,11 +225,9 @@ export default function AdminBackupsPage() {
     setFeedback(null);
     try {
       const rec = await backupService.createBackup();
-      setFeedback({
-        type: "ok",
-        text: `Safe copy created and checked (${formatBytes(rec.enc_size_bytes)}).`,
-      });
-      await refreshAll();
+      await refreshAfterSuccess(
+        `Safe copy created and checked (${formatBytes(rec.enc_size_bytes)}).`
+      );
     } catch (err) {
       const msg = await extractBackupErrorMessage(err, "Could not create a backup right now.");
       setFeedback({ type: "err", text: msg });
@@ -201,22 +241,15 @@ export default function AdminBackupsPage() {
     setFeedback(null);
     try {
       const res = await backupService.runCleanup();
-      if (res.deleted_count === 0) {
-        setFeedback({
-          type: "ok",
-          text: res.skipped_reason
+      const message =
+        res.deleted_count === 0
+          ? res.skipped_reason
             ? `No old copies removed. ${res.skipped_reason}`
-            : "No old copies needed removal. All recent backups are kept safely.",
-        });
-      } else {
-        setFeedback({
-          type: "ok",
-          text: `Automatic daily cleanup removed ${res.deleted_count} older local cop${
-            res.deleted_count === 1 ? "y" : "ies"
-          }.`,
-        });
-      }
-      await refreshAll();
+            : "No old copies needed removal. All recent backups are kept safely."
+          : `Automatic daily cleanup removed ${res.deleted_count} older local cop${
+              res.deleted_count === 1 ? "y" : "ies"
+            }.`;
+      await refreshAfterSuccess(message);
     } catch (err) {
       const msg = await extractBackupErrorMessage(err, "Could not run cleanup right now.");
       setFeedback({ type: "err", text: msg });
@@ -230,14 +263,12 @@ export default function AdminBackupsPage() {
     setFeedback(null);
     try {
       const res = await backupService.syncOffsite();
-      setFeedback({
-        type: res.failed > 0 ? "warn" : "ok",
-        text:
-          res.failed > 0
-            ? `Uploaded ${res.synced} safe cop${res.synced === 1 ? "y" : "ies"}. ${res.failed} still could not upload.`
-            : `All pending copies uploaded safely online (${res.synced} synced).`,
-      });
-      await refreshAll();
+      await refreshAfterSuccess(
+        res.failed > 0
+          ? `Uploaded ${res.synced} safe cop${res.synced === 1 ? "y" : "ies"}. ${res.failed} still could not upload.`
+          : `All pending copies uploaded safely online (${res.synced} synced).`,
+        { type: res.failed > 0 ? "warn" : "ok" }
+      );
     } catch (err) {
       const msg = await extractBackupErrorMessage(err, "Could not sync online copies right now.");
       setFeedback({ type: "err", text: msg });
@@ -251,11 +282,9 @@ export default function AdminBackupsPage() {
     setFeedback(null);
     try {
       await backupService.verifyBackup(rec.id);
-      setFeedback({
-        type: "ok",
-        text: `Checked backup from ${formatColomboDateTime(rec.created_at)}. File is complete and readable.`,
-      });
-      await refreshAll();
+      await refreshAfterSuccess(
+        `Checked backup from ${formatColomboDateTime(rec.created_at)}. File is complete and readable.`
+      );
     } catch (err) {
       const msg = await extractBackupErrorMessage(err, "Backup check failed.");
       setFeedback({ type: "err", text: msg });
@@ -295,8 +324,7 @@ export default function AdminBackupsPage() {
         alert_email_enabled: alertEmailEnabled,
         alert_stale_hours: Number(alertStaleHours),
       });
-      setFeedback({ type: "ok", text: "Backup schedule and safety settings saved." });
-      await refreshAll();
+      await refreshAfterSuccess("Backup schedule and safety settings saved.");
     } catch (err) {
       const msg = await extractBackupErrorMessage(err, "Could not save settings.");
       setFeedback({ type: "err", text: msg });
@@ -338,36 +366,28 @@ export default function AdminBackupsPage() {
 
   const handleRestoreSuccess = async (result: BackupRestoreResult) => {
     setRestoreTarget(null);
-    setFeedback({
-      type: "ok",
-      title: "Portal data restored successfully",
-      text: `Restored backup from ${formatColomboDateTime(result.backup.created_at)}. An automatic safety backup of the previous data was saved first.`,
-      stagingDir: result.files_staging_dir || undefined,
-      showSignIn: true,
-    });
-    try {
-      await refreshAll();
-    } catch {
-      // Session may have changed after restoring an older snapshot.
-    }
+    await refreshAfterSuccess(
+      `Restored backup from ${formatColomboDateTime(result.backup.created_at)}. An automatic safety backup of the previous data was saved first.`,
+      {
+        title: "Portal data restored successfully",
+        stagingDir: result.files_staging_dir || undefined,
+        showSignIn: true,
+      }
+    );
   };
 
   const handleDeleteSuccess = async () => {
     setDeleteTarget(null);
-    setFeedback({
-      type: "ok",
-      text: "Local server copy removed. Any online copy follows its automatic expiration rule.",
-    });
-    await refreshAll();
+    await refreshAfterSuccess(
+      "Local server copy removed. Any online copy follows its automatic expiration rule."
+    );
   };
 
   const handleUploadSuccess = async (rec: BackupRecord) => {
     setShowUploadModal(false);
-    setFeedback({
-      type: "ok",
-      text: `Uploaded and checked backup file (${formatBytes(rec.enc_size_bytes)}). It is now ready in Backup History.`,
-    });
-    await refreshAll();
+    await refreshAfterSuccess(
+      `Uploaded and checked backup file (${formatBytes(rec.enc_size_bytes)}). It is now ready in Backup History.`
+    );
   };
 
   const pendingOrFailedOnline = storage.offsite_pending_count + storage.offsite_failed_count;
@@ -440,10 +460,15 @@ export default function AdminBackupsPage() {
       },
       {
         label: "Online Backup Storage",
-        ok: health.offsite_configured && health.offsite_failed_count === 0,
+        ok:
+          health.offsite_configured &&
+          health.offsite_enabled &&
+          health.offsite_failed_count === 0 &&
+          health.offsite_pending_count === 0,
         warn:
-          (!health.offsite_configured) ||
-          (health.offsite_configured && health.offsite_pending_count > 0),
+          !health.offsite_configured ||
+          !health.offsite_enabled ||
+          (health.offsite_failed_count === 0 && health.offsite_pending_count > 0),
         value: !health.offsite_configured
           ? "Not Set Up"
           : health.offsite_enabled

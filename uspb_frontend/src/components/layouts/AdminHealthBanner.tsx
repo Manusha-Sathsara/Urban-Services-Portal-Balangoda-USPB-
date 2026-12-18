@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { AlertTriangle, ArrowRight, ShieldAlert } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import backupService from "@/services/backupService";
@@ -10,14 +9,26 @@ import { HealthWarning } from "@/types";
 
 export const HEALTH_UPDATED_EVENT = "uspb:health-updated";
 
+function filterActionableWarnings(list?: HealthWarning[] | null): HealthWarning[] {
+  return (list || []).filter(
+    (w) => w.severity === "CRITICAL" || w.severity === "WARNING"
+  );
+}
+
 export function AdminHealthBanner() {
   const { user } = useAuth();
-  const pathname = usePathname();
   const [warnings, setWarnings] = useState<HealthWarning[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
-    const onHealthUpdated = () => setRefreshTick((tick) => tick + 1);
+    const onHealthUpdated = (event: Event) => {
+      const customEvent = event as CustomEvent<HealthWarning[] | undefined>;
+      if (Array.isArray(customEvent.detail)) {
+        setWarnings(filterActionableWarnings(customEvent.detail));
+        return;
+      }
+      setRefreshTick((tick) => tick + 1);
+    };
     window.addEventListener(HEALTH_UPDATED_EVENT, onHealthUpdated);
     return () => window.removeEventListener(HEALTH_UPDATED_EVENT, onHealthUpdated);
   }, []);
@@ -30,10 +41,7 @@ export function AdminHealthBanner() {
       .getSystemHealth()
       .then((report) => {
         if (!active) return;
-        const actionable = (report.warnings || []).filter(
-          (w) => w.severity === "CRITICAL" || w.severity === "WARNING"
-        );
-        setWarnings(actionable);
+        setWarnings(filterActionableWarnings(report.warnings));
       })
       .catch(() => {
         // Fail silently so navigation is never disrupted if health cannot be checked.
@@ -42,7 +50,7 @@ export function AdminHealthBanner() {
     return () => {
       active = false;
     };
-  }, [user?.role, pathname, refreshTick]);
+  }, [user?.role, refreshTick]);
 
   if (user?.role !== "ADMIN" || warnings.length === 0) {
     return null;
