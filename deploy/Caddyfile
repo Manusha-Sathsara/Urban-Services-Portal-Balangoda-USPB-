@@ -10,10 +10,10 @@
 		-Server
 	}
 
-	# Allow up to 510 MB for encrypted backup archive uploads.
+	# Allow up to 510 MiB for encrypted backup archive uploads.
 	handle /api/v1/admin/backups/upload {
 		request_body {
-			max_size 510MB
+			max_size 510MiB
 		}
 		reverse_proxy backend:8080
 	}
