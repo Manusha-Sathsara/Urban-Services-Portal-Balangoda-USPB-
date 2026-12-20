@@ -1,0 +1,153 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    networks:
+      - internal
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?POSTGRES_SUPERUSER_PASSWORD is required}
+      POSTGRES_DB: ${DB_NAME:-uspb_auth_db}
+      TZ: ${TZ:-Asia/Colombo}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - effective_cache_size=768MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=100
+    mem_limit: 768m
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_SUPERUSER:-postgres} -d ${DB_NAME:-uspb_auth_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging: *default-logging
+
+  backend:
+    image: ghcr.io/${GHCR_OWNER}/uspb-backend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - internal
+    env_file:
+      - path: .env.prod
+        required: false
+    environment:
+      TZ: ${TZ:-Asia/Colombo}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      BACKUP_LOCAL_DIR: /data/backups
+      MIGRATIONS_DIR: ./migrations
+    mem_limit: 512m
+    volumes:
+      - uspb_backups:/data/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/v1/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging: *default-logging
+
+  frontend:
+    image: ghcr.io/${GHCR_OWNER}/uspb-frontend:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    networks:
+      - internal
+    environment:
+      TZ: ${TZ:-Asia/Colombo}
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+    mem_limit: 384m
+    depends_on:
+      backend:
+        condition: service_started
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - internal
+    environment:
+      DOMAIN: ${DOMAIN:?DOMAIN is required}
+      TZ: ${TZ:-Asia/Colombo}
+    mem_limit: 128m
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      backend:
+        condition: service_started
+      frontend:
+        condition: service_started
+    logging: *default-logging
+
+  beszel:
+    image: henrygd/beszel:latest
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks:
+      - internal
+    volumes:
+      - beszel_data:/beszel_data
+    mem_limit: 64m
+    logging: *default-logging
+
+  beszel-agent:
+    image: henrygd/beszel-agent:latest
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    networks:
+      - internal
+    environment:
+      LISTEN: "45876"
+      KEY: ${BESZEL_AGENT_KEY:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    mem_limit: 32m
+    logging: *default-logging
+
+networks:
+  internal:
+    driver: bridge
+
+volumes:
+  pgdata:
+  uspb_backups:
+  caddy_data:
+  caddy_config:
+  beszel_data:
