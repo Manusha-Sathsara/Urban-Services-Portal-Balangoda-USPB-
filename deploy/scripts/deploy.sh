@@ -403,28 +403,39 @@ if ! bash "${SCRIPT_DIR}/migrate.sh" --env-file "$ENV_FILE" --compose-file "$COM
 fi
 
 echo "[INFO] Swapping backend and frontend containers to '${TARGET_TAG}'..."
-compose_with_tag "$TARGET_TAG" up -d --no-deps backend frontend
-if [ -z "$(compose_with_tag "$TARGET_TAG" ps -q --status running caddy 2>/dev/null || true)" ]; then
+swap_ok=true
+if ! compose_with_tag "$TARGET_TAG" up -d --no-deps backend frontend; then
+  echo "[ERROR] Failed to start containers for tag '${TARGET_TAG}'!" >&2
+  swap_ok=false
+fi
+if [ "$swap_ok" = true ] && [ -z "$(compose_with_tag "$TARGET_TAG" ps -q --status running caddy 2>/dev/null || true)" ]; then
   echo "[INFO] Starting caddy reverse proxy..."
-  compose_with_tag "$TARGET_TAG" up -d --no-deps caddy
+  if ! compose_with_tag "$TARGET_TAG" up -d --no-deps caddy; then
+    echo "[ERROR] Failed to start caddy reverse proxy!" >&2
+    swap_ok=false
+  fi
 fi
 
-if ! wait_for_stack_health "$TARGET_TAG" "$HEALTH_TIMEOUT_SEC"; then
-  echo "[ERROR] New tag '${TARGET_TAG}' failed health checks! Initiating automatic rollback to '${PREVIOUS_TAG}'..." >&2
+if [ "$swap_ok" = false ] || ! wait_for_stack_health "$TARGET_TAG" "$HEALTH_TIMEOUT_SEC"; then
+  echo "[ERROR] New tag '${TARGET_TAG}' failed to start or pass health checks! Initiating automatic rollback to '${PREVIOUS_TAG}'..." >&2
   print_recent_logs "$TARGET_TAG"
 
-  compose_with_tag "$PREVIOUS_TAG" up -d --no-deps backend frontend
-  if wait_for_stack_health "$PREVIOUS_TAG" "$HEALTH_TIMEOUT_SEC"; then
+  rollback_up_ok=true
+  if ! compose_with_tag "$PREVIOUS_TAG" up -d --no-deps backend frontend; then
+    rollback_up_ok=false
+  fi
+
+  if [ "$rollback_up_ok" = true ] && wait_for_stack_health "$PREVIOUS_TAG" "$HEALTH_TIMEOUT_SEC"; then
     rollback_status="Rollback to ${PREVIOUS_TAG} succeeded and passed health checks."
     echo "[INFO] ${rollback_status}" >&2
   else
-    rollback_status="WARNING: Rollback to ${PREVIOUS_TAG} ALSO failed health checks! Immediate manual intervention required."
+    rollback_status="WARNING: Rollback to ${PREVIOUS_TAG} ALSO failed to start or pass health checks! Immediate manual intervention required."
     echo "[ERROR] ${rollback_status}" >&2
     print_recent_logs "$PREVIOUS_TAG"
   fi
 
   send_alert "Deploy failed and auto-rolled back" "CRITICAL" \
-    "Deployment ${PREVIOUS_TAG} -> ${TARGET_TAG} failed health checks. ${rollback_status}"
+    "Deployment ${PREVIOUS_TAG} -> ${TARGET_TAG} failed. ${rollback_status}"
   exit 1
 fi
 

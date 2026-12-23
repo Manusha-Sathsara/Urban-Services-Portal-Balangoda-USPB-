@@ -82,36 +82,92 @@ PY
 # Always keep SSH open.
 ufw allow "${SSH_PORT}/tcp" comment 'SSH' >/dev/null
 
-# Track existing tagged Cloudflare rules so we can prune stale ones AFTER adding fresh rules
-# (avoids dropping live traffic during an update).
-mapfile -t OLD_RULE_NUMS < <(
-  ufw status numbered \
-    | awk -v tag="$RULE_COMMENT" '$0 ~ tag && match($0, /^\[[ ]*[0-9]+\]/) {
-        s = substr($0, RSTART + 1, RLENGTH - 2);
-        gsub(/ /, "", s);
-        print s;
-      }' \
-    | sort -rn
+# Compute diff against existing tagged Cloudflare rules so unchanged rules are NEVER deleted.
+ufw status numbered > "${TMP_DIR}/ufw-status.txt"
+python3 - \
+  "${TMP_DIR}/validated-v4" \
+  "${TMP_DIR}/validated-v6" \
+  "${TMP_DIR}/ufw-status.txt" \
+  "${TMP_DIR}/to-add.txt" \
+  "${TMP_DIR}/to-delete.txt" \
+  "$RULE_COMMENT" <<'PY'
+import ipaddress
+import re
+import sys
+
+v4_path, v6_path, status_path, add_path, del_path, rule_comment = sys.argv[1:7]
+
+desired_list = []
+desired_set = set()
+for p in (v4_path, v6_path):
+    with open(p, "r", encoding="utf-8") as fh:
+        for raw in fh:
+            cidr = raw.strip()
+            if not cidr:
+                continue
+            canonical = str(ipaddress.ip_network(cidr, strict=False))
+            for port in ("80", "443"):
+                key = (canonical, port)
+                if key not in desired_set:
+                    desired_set.add(key)
+                    desired_list.append(key)
+
+rule_re = re.compile(
+    r"^\[\s*(\d+)\]\s+(80|443)/tcp(?:\s+\(v6\))?\s+ALLOW IN\s+(\S+)\s+#\s*"
+    + re.escape(rule_comment)
+    + r"\s*$"
 )
 
-# Wait until fresh rules are added, then remove old numbered entries (adding appends after them).
-echo "[INFO] Adding fresh Cloudflare-only rules for ports 80/tcp and 443/tcp..."
-while IFS= read -r cidr; do
-  [ -n "$cidr" ] || continue
-  ufw allow proto tcp from "$cidr" to any port 80 comment "$RULE_COMMENT" >/dev/null
-  ufw allow proto tcp from "$cidr" to any port 443 comment "$RULE_COMMENT" >/dev/null
-done < "${TMP_DIR}/validated-v4"
+existing_kept = set()
+stale_rule_nums = []
+with open(status_path, "r", encoding="utf-8") as fh:
+    for line in fh:
+        m = rule_re.match(line.rstrip("\r\n"))
+        if not m:
+            continue
+        rule_num = int(m.group(1))
+        port = m.group(2)
+        src = m.group(3)
+        try:
+            canonical = str(ipaddress.ip_network(src, strict=False))
+        except ValueError:
+            # Unrecognized source under our comment tag: treat as stale.
+            stale_rule_nums.append(rule_num)
+            continue
+        key = (canonical, port)
+        if key in desired_set and key not in existing_kept:
+            existing_kept.add(key)
+        else:
+            stale_rule_nums.append(rule_num)
 
-while IFS= read -r cidr; do
-  [ -n "$cidr" ] || continue
-  ufw allow proto tcp from "$cidr" to any port 80 comment "$RULE_COMMENT" >/dev/null
-  ufw allow proto tcp from "$cidr" to any port 443 comment "$RULE_COMMENT" >/dev/null
-done < "${TMP_DIR}/validated-v6"
+to_add = [item for item in desired_list if item not in existing_kept]
+stale_rule_nums.sort(reverse=True)
 
-# Remove previously tagged rules in descending order so rule numbers do not shift.
-for num in "${OLD_RULE_NUMS[@]}"; do
+with open(add_path, "w", encoding="utf-8") as fh:
+    for cidr, port in to_add:
+        fh.write(f"{cidr} {port}\n")
+
+with open(del_path, "w", encoding="utf-8") as fh:
+    for num in stale_rule_nums:
+        fh.write(f"{num}\n")
+
+print(
+    f"[INFO] UFW diff: {len(existing_kept)} unchanged (kept), "
+    f"{len(to_add)} to add, {len(stale_rule_nums)} stale to delete."
+)
+PY
+
+# Add missing Cloudflare rules BEFORE removing any stale rules so traffic is never dropped.
+while IFS=' ' read -r cidr port; do
+  [ -n "$cidr" ] && [ -n "$port" ] || continue
+  ufw allow proto tcp from "$cidr" to any port "$port" comment "$RULE_COMMENT" >/dev/null
+done < "${TMP_DIR}/to-add.txt"
+
+# Delete ONLY stale (or duplicate) tagged rules in descending rule-number order.
+while IFS= read -r num; do
+  [ -n "$num" ] || continue
   ufw --force delete "$num" >/dev/null || true
-done
+done < "${TMP_DIR}/to-delete.txt"
 
 # Remove wide-open generic 80/tcp and 443/tcp allow rules if present.
 ufw --force delete allow 80/tcp >/dev/null 2>&1 || true

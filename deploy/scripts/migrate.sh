@@ -178,7 +178,7 @@ if [ -n "$SOURCE_DIR" ]; then
 else
   TMP_MIGRATIONS="$(mktemp -d)"
   echo "[INFO] Extracting /app/migrations/*.up.sql from backend image tag '${TARGET_TAG}'..."
-  compose run --rm --no-deps --entrypoint sh backend -c \
+  compose run -T --rm --no-deps --entrypoint sh backend -c \
     'cd /app/migrations && set -- *.up.sql && [ -e "$1" ] && tar -cf - "$@"' \
     | tar -xf - -C "$TMP_MIGRATIONS"
   MIGRATIONS_DIR="$TMP_MIGRATIONS"
@@ -202,12 +202,15 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 );
 SQL
 
-# Load already-applied filenames into an associative map.
+# Load already-applied filenames via command substitution so psql errors trigger set -e.
+applied_output="$(psql_exec -tAc "SELECT filename FROM schema_migrations ORDER BY filename;")"
 declare -A APPLIED=()
 while IFS= read -r applied_file; do
   applied_file="${applied_file%$'\r'}"
-  [ -n "$applied_file" ] && APPLIED["$applied_file"]=1
-done < <(psql_exec -tAc "SELECT filename FROM schema_migrations ORDER BY filename;")
+  if [ -n "$applied_file" ]; then
+    APPLIED["$applied_file"]=1
+  fi
+done <<< "$applied_output"
 
 applied_count=0
 skipped_count=0
