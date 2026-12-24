@@ -133,6 +133,37 @@ func TestCSRFMiddleware(t *testing.T) {
 		t.Errorf("missing csrf header: got %d, want 403", resp.StatusCode)
 	}
 
+	// Cookie auth with dummy Bearer header and no CSRF header -> STILL 403
+	dummyApp := fiber.New()
+	dummyApp.Post("/mutate", func(c *fiber.Ctx) error {
+		c.Locals("auth_source", "cookie")
+		return c.Next()
+	}, CSRFMiddleware(), func(c *fiber.Ctx) error {
+		return c.SendStatus(fiber.StatusOK)
+	})
+	req = httptest.NewRequest(http.MethodPost, "/mutate", nil)
+	req.AddCookie(&http.Cookie{Name: CSRFCookie, Value: "abc123"})
+	req.Header.Set("Authorization", "Bearer dummy")
+	resp, _ = dummyApp.Test(req)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("cookie auth with dummy bearer header: got %d, want 403", resp.StatusCode)
+	}
+
+	// Verified bearer auth -> skips CSRF (200)
+	bearerApp := fiber.New()
+	bearerApp.Post("/mutate", func(c *fiber.Ctx) error {
+		c.Locals("auth_source", "bearer")
+		return c.Next()
+	}, CSRFMiddleware(), func(c *fiber.Ctx) error {
+		return c.SendStatus(fiber.StatusOK)
+	})
+	req = httptest.NewRequest(http.MethodPost, "/mutate", nil)
+	req.Header.Set("Authorization", "Bearer real-token")
+	resp, _ = bearerApp.Test(req)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("bearer auth skipping csrf: got %d, want 200", resp.StatusCode)
+	}
+
 	// Matching CSRF cookie & header -> 200
 	req = httptest.NewRequest(http.MethodPost, "/mutate", nil)
 	req.AddCookie(&http.Cookie{Name: CSRFCookie, Value: "abc123"})
@@ -140,5 +171,48 @@ func TestCSRFMiddleware(t *testing.T) {
 	resp, _ = app.Test(req)
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("matching csrf: got %d, want 200", resp.StatusCode)
+	}
+}
+
+func TestJWTMiddleware_RequiresHS256AndExp(t *testing.T) {
+	secret := strings.Repeat("s", 32)
+	app := fiber.New()
+	app.Get("/protected", JWTMiddleware(secret, stubSessionValidator{active: true}), func(c *fiber.Ctx) error {
+		return c.SendStatus(fiber.StatusOK)
+	})
+
+	// Token without exp claim -> 401
+	noExp := signTestToken(t, secret, JWTClaims{
+		UserID:    1,
+		Username:  "user",
+		Role:      "FEE_OFFICER",
+		SessionID: "sess-noexp",
+	})
+	req := httptest.NewRequest(http.MethodGet, "/protected", nil)
+	req.Header.Set("Authorization", "Bearer "+noExp)
+	resp, _ := app.Test(req)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("token missing exp: got %d, want 401", resp.StatusCode)
+	}
+
+	// HS384 token -> 401 (only HS256 permitted)
+	hs384Tok := jwt.NewWithClaims(jwt.SigningMethodHS384, JWTClaims{
+		UserID:    1,
+		Username:  "user",
+		Role:      "FEE_OFFICER",
+		SessionID: "sess-384",
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(5 * time.Minute)),
+		},
+	})
+	hs384Str, err := hs384Tok.SignedString([]byte(secret))
+	if err != nil {
+		t.Fatalf("sign hs384: %v", err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
+	req.Header.Set("Authorization", "Bearer "+hs384Str)
+	resp, _ = app.Test(req)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("hs384 token: got %d, want 401", resp.StatusCode)
 	}
 }

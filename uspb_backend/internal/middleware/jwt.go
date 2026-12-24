@@ -58,7 +58,7 @@ func JWTMiddleware(jwtSecret string, validator SessionValidator) fiber.Handler {
 				return nil, fiber.ErrUnauthorized
 			}
 			return []byte(jwtSecret), nil
-		})
+		}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}), jwt.WithExpirationRequired())
 		if err != nil || !token.Valid {
 			return utils.ErrorResponse(c, fiber.StatusUnauthorized, "Invalid or expired token")
 		}
@@ -95,7 +95,9 @@ func CSRFMiddleware() fiber.Handler {
 		}
 
 		// Bearer-authenticated API clients are not vulnerable to ambient cookie CSRF.
-		if strings.HasPrefix(c.Get("Authorization"), "Bearer ") {
+		// Check auth_source set by JWTMiddleware rather than the raw Authorization header,
+		// so a cookie-authenticated request carrying a dummy Bearer header cannot bypass CSRF.
+		if authSource, ok := c.Locals("auth_source").(string); ok && authSource == "bearer" {
 			return c.Next()
 		}
 
