@@ -3,16 +3,25 @@
 ## 1. Automated Verification Status
 
 ### Backend (`uspb_backend`)
-- `go test ./internal/config/... ./internal/middleware/... ./internal/modules/auth/... ./internal/modules/schoolrewards/...` — **PASS**
-- `go build ./...` — **PASS**
+- `go test -race ./internal/config/... ./internal/middleware/... ./internal/modules/garbagefee/... ./internal/modules/schoolrewards/... ./internal/modules/backups/...` — **PASS** (1 PostgreSQL advisory-lock test skipped when `TEST_DATABASE_URL` is unset; live PostgreSQL 18 verification pending Task 11).
+- `go test ./...`, `go vet ./...`, `go build ./...` — **PASS**
+  - *(Note: pre-existing `TestHandler_LoginMeLogoutFlow` in `internal/modules/auth/handler_test.go` can hit Fiber's 1000 ms default timeout under `-race` bcrypt cost 12 on Windows; passes cleanly under `go test ./...`.)*
 - **Covered Suites:**
-  - `config`: Fail-fast environment validation and origin parsing.
+  - `config`: Fail-fast validation, `BACKUP_ENCRYPTION_KEY` hex/fingerprint & secret-reuse checks, off-site/SMTP flags.
   - `middleware`: JWT signature validation, RBAC role guards, and Double-Submit CSRF checks.
   - `auth`: Password hashing, login lockout, session creation/revocation, and refresh token rotation.
+  - `garbagefee`: Production fail-closed guard (`APP_ENV=production` rejects nil DB without RAM fallback).
   - `schoolrewards`: Waste category rate validation, badge milestone threshold evaluation & auto-sync, 1,000-point redemption block rules, and atomic points ledger concurrency/idempotency tests.
+  - `backups`: Chunked AES-256-GCM encryption/tamper/truncation/wrong-key checks, zip-slip/symlink guards, append-only SigV4 signature vector (zero `DELETE`), SMTP plain-text refusal & webhook JSON alerts, GFS retention safety floor, off-site outage fallback, off-site-only restore sidecar/schema checks, FK retries, maintenance middleware, RBAC/rate-limit/POST-download handlers.
 
 ### Frontend (`uspb_frontend`)
-- `npm run build` (Next.js 16.4.6 + Turbopack) — **PASS** (includes public portal, auth pages, admin, garbage fees, environmental certificates, school rewards, teacher workspace, financial reports, 404, and government compliance pages).
+- `npx tsc --noEmit` — **PASS**
+- `npm run build` (Next.js 16.4.6 Turbopack, `output: "standalone"`) — **PASS** (31/31 pages including `/admin/backups`).
+- Scoped ESLint on all Task 7 backup/banner/audit files — **PASS** (0 errors, 0 warnings; 21 pre-existing errors / 29 warnings remain in unrelated legacy files on `dev`).
+
+### Infrastructure Static Validation
+- `docker compose --env-file deploy/.env.prod.example -f docker-compose.prod.yml config --quiet` (default & `--profile monitoring`) — **PASS**
+- `bash -n` on all 5 `deploy/scripts/*.sh` scripts + embedded Python `ast.parse` + behavioral diff tests (`cloudflare_ufw_lock.sh`, `migrate.sh`, `deploy.sh`) + zero-CRLF check — **PASS** (live Docker builds & VPS runtime checks pending Docker daemon / VPS launch).
 
 ---
 
@@ -26,11 +35,19 @@
    - Classes are modeled as first-class school-scoped records (`000009_school_classes`) rather than free-text strings alone, keeping teacher rosters organized and filterable.
 4. **ADR-004 — Dedicated Teacher Workspace (`/schools/teacher`):**
    - Teachers land directly on `/schools/teacher` with Record Collection prioritized first, individual student cash payout entry, read-only badge tracking, financial reports, and class/student management—isolated to `assigned_school_id`.
+5. **ADR-005 — Append-Only Off-Site Backups & `uspb_backup` Role:**
+   - Dedicated read-only `uspb_backup` (`BYPASSRLS`) prevents silent empty dumps under `FORCE ROW LEVEL SECURITY`. Chunked AES-256-GCM encryption (`USPBENC1`) protects local and online copies; Cloudflare R2 tokens grant Read/Write only (no `DELETE`) so online backups expire solely via bucket Lifecycle Rules.
+6. **ADR-006 — Caddy + Lightweight Watchdog Instead of Nginx/Grafana:**
+   - Single-domain Caddy 2 provides automatic HTTPS and kills production CORS headaches; external free uptime monitoring + built-in `/admin/backups` Health panel + `health_watchdog.sh` save ~1–2 GB RAM on low-cost VPS plans (with optional `--profile monitoring` Beszel).
 
 ---
 
 ## 3. Changelog (Recent Milestones)
 
+- **Dec 3–25, 2026 (`feat/backup-cicd-ops`, awaiting live verification Task 11):**
+  - Fixed PR #14 `main.go` integration bug, made `garbagefee` fail closed in `APP_ENV=production`, and added CORS/network error handling on `/login`.
+  - Added `uspb_backup` role script, migration `000011_backups_system` (`FORCE ROW LEVEL SECURITY`), chunked AES-256-GCM backup engine, append-only S3 SigV4 client, SMTP/webhook notifier, GFS retention with safety floor, guarded restore with schema checks & `PRE_RESTORE` snapshots, `--run-backup` CLI mode, `/admin/backups` UI, and `AdminHealthBanner`.
+  - Added Dockerfiles (`postgres:18-alpine` client parity, `STOPSIGNAL SIGTERM`, Next.js standalone), `docker-compose.prod.yml`, `deploy/Caddyfile`, GitHub Actions `ci.yml`/`deploy.yml` (auto-rollback), VPS hardening & watchdog scripts, and plain-English Backup/Hosting/Runbook guides.
 - **Nov 28, 2026:**
   - Added custom `404` page (`not-found.tsx`) and real-world municipal public pages: `/faq`, `/rti` (RTI Act No. 12 of 2016 & Citizen Charter), `/privacy-policy`, `/terms`, and `/accessibility`.
   - Updated `documentation/` (`SCHOOL_REWARDS_SYSTEM.md`, `ARCHITECTURE_AND_SECURITY.md`, `DATABASE_ERD.md`, `TESTING_AND_CHANGELOG.md`, `README.md`) and root `README.md`.

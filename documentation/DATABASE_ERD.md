@@ -1,6 +1,6 @@
 # Database Entity-Relationship Diagram (ERD)
 
-The PostgreSQL schema spans **16 tables** across migrations `000001` through `000009`.
+The PostgreSQL schema spans migrations `000001` through `000011` (including `000002_auth_security_and_rls`, `000002_garbage_fee_schema`, `000010_school_payouts`, and `000011_backups_system`).
 
 ---
 
@@ -153,5 +153,65 @@ erDiagram
         uuid badge_id FK
         int points_at_award
         timestamp awarded_at
+    }
+```
+
+---
+
+## 3. Backups & Schema Migration Tracking (`000011_backups_system`)
+
+Both `backup_settings` and `backup_records` enforce `ENABLE` + `FORCE ROW LEVEL SECURITY` restricted strictly to `current_setting('app.current_role', true) = 'ADMIN'`. `schema_migrations` is created and managed by `deploy/scripts/migrate.sh` and `internal/modules/backups/migrator.go`.
+
+```mermaid
+erDiagram
+    users ||--o{ backup_settings : "updated_by"
+    users ||--o{ backup_records : "created_by"
+
+    backup_settings {
+        int id PK "singleton CHECK (id = 1)"
+        boolean schedule_enabled
+        varchar cron_expr
+        int daily_keep
+        int weekly_keep
+        int monthly_keep
+        int min_keep
+        boolean offsite_enabled
+        boolean alert_email_enabled
+        int alert_stale_hours
+        timestamptz last_alert_sent_at
+        varchar last_alert_key
+        int updated_by FK
+        timestamptz updated_at
+    }
+
+    backup_records {
+        uuid id PK
+        varchar filename UK
+        varchar trigger_type
+        varchar status
+        boolean encrypted
+        varchar key_fingerprint
+        bigint plain_size_bytes
+        bigint enc_size_bytes
+        char plain_sha256
+        char enc_sha256
+        boolean includes_files
+        varchar pg_version
+        int schema_table_count
+        boolean local_present
+        varchar offsite_status
+        varchar offsite_key
+        int offsite_attempts
+        text last_error
+        timestamptz verified_at
+        int created_by FK
+        timestamptz created_at
+        timestamptz completed_at
+        timestamptz deleted_at
+    }
+
+    schema_migrations {
+        text filename PK
+        timestamptz applied_at
     }
 ```
