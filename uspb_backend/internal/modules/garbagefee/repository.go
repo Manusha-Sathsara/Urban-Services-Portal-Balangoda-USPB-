@@ -1,947 +1,1569 @@
 package garbagefee
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
-	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/BalangodaUC/uspb_backend/pkg/database"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jmoiron/sqlx"
 )
 
-// Repository interface abstracts data persistence for garbage fee management
+// Repository abstracts RLS-aware persistence for Garbage Fee Management.
 type Repository interface {
-	GetBusinesses(filter BusinessFilterParams) ([]Business, int, error)
-	GetBusinessByID(id string) (*Business, error)
-	GetBusinessByRegNo(regNo string) (*Business, error)
-	CreateBusiness(business *Business) error
-	UpdateBusiness(business *Business) error
-	DeleteBusiness(id string) error
+	GetBusinesses(ctx context.Context, actor ActorContext, filter BusinessFilterParams) ([]Business, int, error)
+	GetBusinessByID(ctx context.Context, actor ActorContext, id string) (*Business, error)
+	GetBusinessByRegNo(ctx context.Context, actor ActorContext, regNo string) (*Business, error)
+	CreateBusinessTx(ctx context.Context, actor ActorContext, business *Business, autoRegYear int, initialPayment *PaymentRecord, auditMeta map[string]any) error
+	UpdateBusinessTx(ctx context.Context, actor ActorContext, business *Business, auditAction string, auditMeta map[string]any) error
 
-	GetPayments(filter PaymentFilterParams) ([]PaymentRecord, int, error)
-	GetPaymentByID(id string) (*PaymentRecord, error)
-	GetPaymentByBusinessAndYear(businessID string, year int) (*PaymentRecord, error)
-	CreatePayment(payment *PaymentRecord) error
-	UpdatePayment(payment *PaymentRecord) error
-	DeletePayment(id string) error
+	GetPayments(ctx context.Context, actor ActorContext, filter PaymentFilterParams) ([]PaymentRecord, int, error)
+	GetPaymentByID(ctx context.Context, actor ActorContext, id string) (*PaymentRecord, error)
+	GetActivePaymentByBusinessAndYear(ctx context.Context, actor ActorContext, businessID string, year int) (*PaymentRecord, error)
+	GetPaymentByIdempotencyKey(ctx context.Context, actor ActorContext, key string) (*PaymentRecord, error)
+	RecordPaymentTx(ctx context.Context, actor ActorContext, payment *PaymentRecord, autoReceipt bool, auditMeta map[string]any) (*PaymentRecord, error)
+	UpdatePaymentTx(ctx context.Context, actor ActorContext, payment *PaymentRecord, autoReceipt bool, auditMeta map[string]any) error
+	ReversePaymentTx(ctx context.Context, actor ActorContext, id, reason string) (*PaymentRecord, error)
 
-	GetAvailableYears() ([]int, error)
-	GetDashboardStats(year int) (*DashboardStats, error)
-	GetNextRegistrationNumber(year int) (string, error)
-	GetNextReceiptNumber(year int) (string, error)
+	GetDashboard(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*DashboardResponse, error)
+	GetAnnualRecords(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*AnnualRecordsResponse, error)
+	GetCategories(ctx context.Context, actor ActorContext) ([]BusinessCategory, error)
+	GetAvailableYears(ctx context.Context, actor ActorContext) ([]int, error)
+	PeekNextRegistrationNumber(ctx context.Context, actor ActorContext, year int) (string, error)
+	PeekNextReceiptNumber(ctx context.Context, actor ActorContext, year int) (string, error)
 }
 
-// NewRepository creates a new repository instance using development defaults.
-// If db is not nil and reachable, it returns a PostgreSQL repository (auto-creating tables if needed).
-// Otherwise it falls back to a thread-safe in-memory repository pre-seeded with Balangoda municipal data.
+// NewRepository creates a repository with explicit development defaults.
 func NewRepository(db *sqlx.DB) Repository {
 	repo, _ := NewRepositoryWithEnv(db, "development")
 	return repo
 }
 
-// NewRepositoryWithEnv creates a new repository instance with environment-aware failure handling.
-// When appEnv is "production", it returns an error if db is nil or schema initialization fails,
-// and it skips seeding demo data. In non-production environments it falls back to an in-memory store.
+// NewRepositoryWithEnv creates an environment-aware repository.
+// Production strictly requires a connected PostgreSQL database with applied migrations (no runtime DDL, no in-memory fallback).
+// Only explicit "development" or "test" environments may fall back to the in-memory store when db is nil.
 func NewRepositoryWithEnv(db *sqlx.DB, appEnv string) (Repository, error) {
-	isProd := appEnv == "production"
+	env := strings.ToLower(strings.TrimSpace(appEnv))
+	isDevOrTest := env == "development" || env == "test"
+
 	if db != nil {
 		repo := &sqlxRepository{db: db}
-		if err := repo.initSchema(isProd); err == nil {
-			log.Println("[INFO] GarbageFee: PostgreSQL repository initialized with schema check")
-			return repo, nil
-		} else {
-			if isProd {
-				return nil, fmt.Errorf("garbagefee: postgresql schema initialization failed in production: %w", err)
-			}
-			log.Printf("[WARN] GarbageFee: PostgreSQL schema check failed (%v), falling back to in-memory store", err)
+		if err := repo.verifySchema(); err != nil {
+			return nil, fmt.Errorf("garbagefee: database schema verification failed (run migrations before starting): %w", err)
 		}
-	} else if isProd {
-		return nil, fmt.Errorf("garbagefee: database connection is required in production")
+		log.Println("[INFO] GarbageFee: PostgreSQL repository initialized (RLS-enforced, no runtime DDL)")
+		return repo, nil
 	}
-	log.Println("[INFO] GarbageFee: Using resilient in-memory repository pre-seeded with Balangoda data")
+
+	if !isDevOrTest {
+		return nil, fmt.Errorf("garbagefee: database connection is required when APP_ENV=%q", env)
+	}
+	log.Println("[INFO] GarbageFee: Using in-memory repository (development/test only)")
 	return newMemoryRepository(), nil
 }
 
 // =============================================================================
-// PostgreSQL Implementation
+// PostgreSQL Implementation (RLS-enforced, transactional, audited)
 // =============================================================================
 
 type sqlxRepository struct {
 	db *sqlx.DB
 }
 
-func (r *sqlxRepository) initSchema(skipSeed bool) error {
-	schema := `
-	CREATE TABLE IF NOT EXISTS businesses (
-		id VARCHAR(100) PRIMARY KEY,
-		registration_number VARCHAR(100) UNIQUE NOT NULL,
-		business_name VARCHAR(255) NOT NULL,
-		owner_name VARCHAR(255) NOT NULL,
-		owner_id_number VARCHAR(100) NOT NULL DEFAULT '',
-		business_type VARCHAR(255) NOT NULL,
-		category_sinhala_name VARCHAR(255) NOT NULL DEFAULT '',
-		category_id INT NULL,
-		price NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-		ward VARCHAR(150) NOT NULL DEFAULT '',
-		address TEXT NOT NULL,
-		contact_number VARCHAR(50) NOT NULL,
-		status VARCHAR(50) NOT NULL DEFAULT 'active',
-		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-	);
-
-	CREATE TABLE IF NOT EXISTS garbage_fee_payments (
-		id VARCHAR(100) PRIMARY KEY,
-		business_id VARCHAR(100) NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
-		business_name VARCHAR(255) NOT NULL,
-		registration_number VARCHAR(100) NOT NULL,
-		business_type VARCHAR(255) NOT NULL,
-		fee_year INT NOT NULL,
-		amount NUMERIC(12, 2) NOT NULL DEFAULT 0.00,
-		status VARCHAR(50) NOT NULL DEFAULT 'unpaid',
-		payment_date VARCHAR(50) NULL,
-		receipt_number VARCHAR(100) NULL,
-		notes TEXT NULL,
-		created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-		CONSTRAINT uq_business_fee_year UNIQUE (business_id, fee_year)
-	);
-
-	CREATE INDEX IF NOT EXISTS idx_businesses_reg_no ON businesses(registration_number);
-	CREATE INDEX IF NOT EXISTS idx_businesses_status ON businesses(status);
-	CREATE INDEX IF NOT EXISTS idx_payments_year ON garbage_fee_payments(fee_year);
-	CREATE INDEX IF NOT EXISTS idx_payments_status ON garbage_fee_payments(status);
-	`
-	_, err := r.db.Exec(schema)
+func (r *sqlxRepository) verifySchema() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Check metadata without touching RLS-protected rows or issuing runtime DDL.
+	var count int
+	err := r.db.GetContext(ctx, &count, `
+		SELECT COUNT(*)
+		FROM information_schema.tables
+		WHERE table_schema = 'public'
+		  AND table_name IN ('businesses', 'garbage_fee_payments', 'garbage_fee_sequences', 'garbage_fee_categories')
+	`)
 	if err != nil {
 		return err
 	}
-
-	if !skipSeed {
-		// Seed if empty
-		var count int
-		if err := r.db.Get(&count, "SELECT COUNT(*) FROM businesses"); err == nil && count == 0 {
-			r.seedInitialData()
-		}
+	if count < 4 {
+		return fmt.Errorf("expected 4 garbage fee tables (run migration 000012_garbage_fee_hardening.up.sql), found %d", count)
 	}
-
 	return nil
 }
 
-func (r *sqlxRepository) seedInitialData() {
-	mem := newMemoryRepository()
-	for _, b := range mem.businesses {
-		_ = r.CreateBusiness(&b)
+func rlsFromActor(actor ActorContext) database.RLSContext {
+	return database.RLSContext{
+		UserID:   actor.UserID,
+		Role:     actor.Role,
+		SchoolID: actor.SchoolID,
 	}
-	for _, p := range mem.payments {
-		_ = r.CreatePayment(&p)
-	}
-	log.Println("[INFO] GarbageFee: Pre-seeded PostgreSQL database with initial Balangoda businesses and payment records")
 }
 
-func (r *sqlxRepository) GetBusinesses(filter BusinessFilterParams) ([]Business, int, error) {
-	whereClauses := []string{"1=1"}
-	args := []interface{}{}
-	argIdx := 1
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
 
-	if filter.Search != "" {
-		q := "%" + strings.ToLower(filter.Search) + "%"
-		whereClauses = append(whereClauses, fmt.Sprintf("(LOWER(business_name) LIKE $%d OR LOWER(owner_name) LIKE $%d OR LOWER(registration_number) LIKE $%d OR LOWER(owner_id_number) LIKE $%d OR LOWER(address) LIKE $%d)", argIdx, argIdx, argIdx, argIdx, argIdx))
-		args = append(args, q)
-		argIdx++
-	}
-
-	if filter.Status != "" && filter.Status != "all" {
-		whereClauses = append(whereClauses, fmt.Sprintf("status = $%d", argIdx))
-		args = append(args, filter.Status)
-		argIdx++
-	}
-
-	if filter.Type != "" && filter.Type != "all" {
-		whereClauses = append(whereClauses, fmt.Sprintf("business_type = $%d", argIdx))
-		args = append(args, filter.Type)
-		argIdx++
-	}
-
-	whereSQL := strings.Join(whereClauses, " AND ")
-
-	var total int
-	countQuery := "SELECT COUNT(*) FROM businesses WHERE " + whereSQL
-	if err := r.db.Get(&total, countQuery, args...); err != nil {
-		return nil, 0, err
-	}
-
-	query := "SELECT id, registration_number, business_name, owner_name, owner_id_number, business_type, category_sinhala_name, category_id, price, ward, address, contact_number, status, created_at, updated_at FROM businesses WHERE " + whereSQL + " ORDER BY created_at DESC"
-
-	if filter.Limit > 0 {
-		query += fmt.Sprintf(" LIMIT $%d", argIdx)
-		args = append(args, filter.Limit)
-		argIdx++
-		if filter.Page > 1 {
-			offset := (filter.Page - 1) * filter.Limit
-			query += fmt.Sprintf(" OFFSET $%d", argIdx)
-			args = append(args, offset)
+func writeAuditTx(ctx context.Context, tx *sqlx.Tx, actor ActorContext, action, targetType, targetID string, meta map[string]any) error {
+	rawMeta := []byte("{}")
+	if meta != nil {
+		if b, err := json.Marshal(meta); err == nil {
+			rawMeta = b
 		}
 	}
+	var actorID *int
+	if actor.UserID > 0 {
+		id := actor.UserID
+		actorID = &id
+	}
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO audit_logs (actor_user_id, action, target_type, target_id, ip_address, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, actorID, action, targetType, targetID, actor.IP, rawMeta)
+	return err
+}
 
-	var businesses []Business
-	err := r.db.Select(&businesses, query, args...)
+func nextSequenceTx(ctx context.Context, tx *sqlx.Tx, seqType string, year int) (int, error) {
+	var next int
+	err := tx.GetContext(ctx, &next, `
+		INSERT INTO garbage_fee_sequences (seq_type, fee_year, last_val)
+		VALUES ($1, $2, 1)
+		ON CONFLICT (seq_type, fee_year) DO UPDATE
+		SET last_val = garbage_fee_sequences.last_val + 1
+		RETURNING last_val
+	`, seqType, year)
+	return next, err
+}
+
+func formatRegNo(year, seq int) string {
+	return fmt.Sprintf("BAL-BUS-%d-%03d", year, seq)
+}
+
+func formatReceiptNo(year, seq int) string {
+	return fmt.Sprintf("REC-%d-%04d", year, seq)
+}
+
+func mapScanErr(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if isUniqueViolation(err) {
+		return fmt.Errorf("%w: duplicate unique identifier", ErrConflict)
+	}
+	return err
+}
+
+const businessColumns = `id, registration_number, business_name, owner_name, owner_id_number,
+	business_type, category_sinhala_name, category_id, price, fee_override_reason,
+	ward, address, contact_number, status, created_by, updated_by, created_at, updated_at`
+
+const paymentColumns = `id, business_id, business_name, registration_number, business_type,
+	fee_year, amount, status,
+	CASE WHEN payment_date IS NULL THEN NULL ELSE TO_CHAR(payment_date, 'YYYY-MM-DD') END AS payment_date,
+	receipt_number, notes, fee_override_reason, idempotency_key,
+	is_reversed, reversed_at, reversed_by, reversal_reason,
+	created_by, updated_by, created_at, updated_at`
+
+func (r *sqlxRepository) GetBusinesses(ctx context.Context, actor ActorContext, filter BusinessFilterParams) ([]Business, int, error) {
+	businesses := make([]Business, 0)
+	var total int
+
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		where := []string{"1=1"}
+		args := []interface{}{}
+		argIdx := 1
+
+		if q := strings.TrimSpace(strings.ToLower(filter.Search)); q != "" {
+			pattern := "%" + escapeLike(q) + "%"
+			where = append(where, fmt.Sprintf(`(
+				LOWER(business_name) LIKE $%d ESCAPE '\' OR
+				LOWER(owner_name) LIKE $%d ESCAPE '\' OR
+				LOWER(registration_number) LIKE $%d ESCAPE '\' OR
+				LOWER(owner_id_number) LIKE $%d ESCAPE '\' OR
+				LOWER(address) LIKE $%d ESCAPE '\'
+			)`, argIdx, argIdx, argIdx, argIdx, argIdx))
+			args = append(args, pattern)
+			argIdx++
+		}
+
+		if filter.Status != "" && filter.Status != "all" {
+			where = append(where, fmt.Sprintf("status = $%d", argIdx))
+			args = append(args, filter.Status)
+			argIdx++
+		}
+
+		if filter.Type != "" && filter.Type != "all" {
+			where = append(where, fmt.Sprintf("business_type = $%d", argIdx))
+			args = append(args, filter.Type)
+			argIdx++
+		}
+
+		whereSQL := strings.Join(where, " AND ")
+		if err := tx.GetContext(ctx, &total, "SELECT COUNT(*) FROM businesses WHERE "+whereSQL, args...); err != nil {
+			return err
+		}
+
+		page, limit := normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+		offset := (page - 1) * limit
+		query := fmt.Sprintf("SELECT %s FROM businesses WHERE %s ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d", businessColumns, whereSQL, argIdx, argIdx+1)
+		args = append(args, limit, offset)
+
+		return tx.SelectContext(ctx, &businesses, query, args...)
+	})
+	if businesses == nil {
+		businesses = []Business{}
+	}
 	return businesses, total, err
 }
 
-func (r *sqlxRepository) GetBusinessByID(id string) (*Business, error) {
+func (r *sqlxRepository) GetBusinessByID(ctx context.Context, actor ActorContext, id string) (*Business, error) {
 	var b Business
-	err := r.db.Get(&b, "SELECT id, registration_number, business_name, owner_name, owner_id_number, business_type, category_sinhala_name, category_id, price, ward, address, contact_number, status, created_at, updated_at FROM businesses WHERE id = $1 OR registration_number = $1", id)
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.GetContext(ctx, &b, "SELECT "+businessColumns+" FROM businesses WHERE id = $1 OR registration_number = $1", id)
+	})
 	if err != nil {
-		return nil, err
+		return nil, mapScanErr(err)
 	}
 	return &b, nil
 }
 
-func (r *sqlxRepository) GetBusinessByRegNo(regNo string) (*Business, error) {
+func (r *sqlxRepository) GetBusinessByRegNo(ctx context.Context, actor ActorContext, regNo string) (*Business, error) {
 	var b Business
-	err := r.db.Get(&b, "SELECT id, registration_number, business_name, owner_name, owner_id_number, business_type, category_sinhala_name, category_id, price, ward, address, contact_number, status, created_at, updated_at FROM businesses WHERE registration_number = $1", regNo)
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.GetContext(ctx, &b, "SELECT "+businessColumns+" FROM businesses WHERE registration_number = $1", regNo)
+	})
 	if err != nil {
-		return nil, err
+		return nil, mapScanErr(err)
 	}
 	return &b, nil
 }
 
-func (r *sqlxRepository) CreateBusiness(b *Business) error {
-	query := `
-	INSERT INTO businesses (
-		id, registration_number, business_name, owner_name, owner_id_number,
-		business_type, category_sinhala_name, category_id, price, ward,
-		address, contact_number, status, created_at, updated_at
-	) VALUES (
-		:id, :registration_number, :business_name, :owner_name, :owner_id_number,
-		:business_type, :category_sinhala_name, :category_id, :price, :ward,
-		:address, :contact_number, :status, :created_at, :updated_at
-	)`
-	_, err := r.db.NamedExec(query, b)
-	return err
-}
-
-func (r *sqlxRepository) UpdateBusiness(b *Business) error {
-	query := `
-	UPDATE businesses SET
-		business_name = :business_name,
-		owner_name = :owner_name,
-		owner_id_number = :owner_id_number,
-		business_type = :business_type,
-		category_sinhala_name = :category_sinhala_name,
-		category_id = :category_id,
-		price = :price,
-		ward = :ward,
-		address = :address,
-		contact_number = :contact_number,
-		status = :status,
-		updated_at = :updated_at
-	WHERE id = :id`
-	_, err := r.db.NamedExec(query, b)
-	return err
-}
-
-func (r *sqlxRepository) DeleteBusiness(id string) error {
-	_, err := r.db.Exec("DELETE FROM businesses WHERE id = $1", id)
-	return err
-}
-
-func (r *sqlxRepository) GetPayments(filter PaymentFilterParams) ([]PaymentRecord, int, error) {
-	whereClauses := []string{"1=1"}
-	args := []interface{}{}
-	argIdx := 1
-
-	if filter.FeeYear > 0 {
-		whereClauses = append(whereClauses, fmt.Sprintf("fee_year = $%d", argIdx))
-		args = append(args, filter.FeeYear)
-		argIdx++
-	}
-
-	if filter.Search != "" {
-		q := "%" + strings.ToLower(filter.Search) + "%"
-		whereClauses = append(whereClauses, fmt.Sprintf("(LOWER(business_name) LIKE $%d OR LOWER(registration_number) LIKE $%d OR LOWER(receipt_number) LIKE $%d)", argIdx, argIdx, argIdx))
-		args = append(args, q)
-		argIdx++
-	}
-
-	if filter.Status != "" && filter.Status != "all" {
-		whereClauses = append(whereClauses, fmt.Sprintf("status = $%d", argIdx))
-		args = append(args, filter.Status)
-		argIdx++
-	}
-
-	if filter.Type != "" && filter.Type != "all" {
-		whereClauses = append(whereClauses, fmt.Sprintf("business_type = $%d", argIdx))
-		args = append(args, filter.Type)
-		argIdx++
-	}
-
-	if filter.BusinessID != "" {
-		whereClauses = append(whereClauses, fmt.Sprintf("business_id = $%d", argIdx))
-		args = append(args, filter.BusinessID)
-		argIdx++
-	}
-
-	whereSQL := strings.Join(whereClauses, " AND ")
-
-	var total int
-	countQuery := "SELECT COUNT(*) FROM garbage_fee_payments WHERE " + whereSQL
-	if err := r.db.Get(&total, countQuery, args...); err != nil {
-		return nil, 0, err
-	}
-
-	query := "SELECT id, business_id, business_name, registration_number, business_type, fee_year, amount, status, payment_date, receipt_number, notes, created_at, updated_at FROM garbage_fee_payments WHERE " + whereSQL + " ORDER BY created_at DESC"
-
-	if filter.Limit > 0 {
-		query += fmt.Sprintf(" LIMIT $%d", argIdx)
-		args = append(args, filter.Limit)
-		argIdx++
-		if filter.Page > 1 {
-			offset := (filter.Page - 1) * filter.Limit
-			query += fmt.Sprintf(" OFFSET $%d", argIdx)
-			args = append(args, offset)
+func (r *sqlxRepository) CreateBusinessTx(ctx context.Context, actor ActorContext, b *Business, autoRegYear int, initialPayment *PaymentRecord, auditMeta map[string]any) error {
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		if b.RegistrationNumber == "" {
+			seq, err := nextSequenceTx(ctx, tx, "REG", autoRegYear)
+			if err != nil {
+				return err
+			}
+			b.RegistrationNumber = formatRegNo(autoRegYear, seq)
 		}
-	}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO businesses (
+				id, registration_number, business_name, owner_name, owner_id_number,
+				business_type, category_sinhala_name, category_id, price, fee_override_reason,
+				ward, address, contact_number, status, created_by, updated_by, created_at, updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5,
+				$6, $7, $8, $9, $10,
+				$11, $12, $13, $14, $15, $16, $17, $18
+			)
+		`, b.ID, b.RegistrationNumber, b.BusinessName, b.OwnerName, b.OwnerIDNumber,
+			b.BusinessType, b.CategorySinhalaName, b.CategoryID, b.Price, b.FeeOverrideReason,
+			b.Ward, b.Address, b.ContactNumber, b.Status, b.CreatedBy, b.UpdatedBy, b.CreatedAt, b.UpdatedAt); err != nil {
+			return err
+		}
 
-	var payments []PaymentRecord
-	err := r.db.Select(&payments, query, args...)
+		if initialPayment != nil {
+			initialPayment.BusinessID = b.ID
+			initialPayment.BusinessName = b.BusinessName
+			initialPayment.RegistrationNumber = b.RegistrationNumber
+			initialPayment.BusinessType = b.BusinessType
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO garbage_fee_payments (
+					id, business_id, business_name, registration_number, business_type,
+					fee_year, amount, status, payment_date, receipt_number, notes,
+					fee_override_reason, idempotency_key, is_reversed, created_by, updated_by, created_at, updated_at
+				) VALUES (
+					$1, $2, $3, $4, $5,
+					$6, $7, $8, NULLIF($9, '')::DATE, $10, $11,
+					$12, $13, FALSE, $14, $15, $16, $17
+				)
+			`, initialPayment.ID, initialPayment.BusinessID, initialPayment.BusinessName, initialPayment.RegistrationNumber, initialPayment.BusinessType,
+				initialPayment.FeeYear, initialPayment.Amount, initialPayment.Status, derefStr(initialPayment.PaymentDate), initialPayment.ReceiptNumber, initialPayment.Notes,
+				initialPayment.FeeOverrideReason, initialPayment.IdempotencyKey, initialPayment.CreatedBy, initialPayment.UpdatedBy, initialPayment.CreatedAt, initialPayment.UpdatedAt); err != nil {
+				return err
+			}
+		}
+
+		if auditMeta == nil {
+			auditMeta = map[string]any{}
+		}
+		auditMeta["registration_number"] = b.RegistrationNumber
+		auditMeta["price"] = b.Price
+		auditMeta["status"] = b.Status
+		if b.FeeOverrideReason != nil {
+			auditMeta["fee_override_reason"] = *b.FeeOverrideReason
+		}
+		return writeAuditTx(ctx, tx, actor, "GF_BUSINESS_CREATED", "business", b.ID, auditMeta)
+	})
+	return mapScanErr(err)
+}
+
+func (r *sqlxRepository) UpdateBusinessTx(ctx context.Context, actor ActorContext, b *Business, auditAction string, auditMeta map[string]any) error {
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE businesses SET
+				registration_number = $1,
+				business_name = $2,
+				owner_name = $3,
+				owner_id_number = $4,
+				business_type = $5,
+				category_sinhala_name = $6,
+				category_id = $7,
+				price = $8,
+				fee_override_reason = $9,
+				ward = $10,
+				address = $11,
+				contact_number = $12,
+				status = $13,
+				updated_by = $14,
+				updated_at = $15
+			WHERE id = $16
+		`, b.RegistrationNumber, b.BusinessName, b.OwnerName, b.OwnerIDNumber, b.BusinessType,
+			b.CategorySinhalaName, b.CategoryID, b.Price, b.FeeOverrideReason, b.Ward,
+			b.Address, b.ContactNumber, b.Status, b.UpdatedBy, b.UpdatedAt, b.ID)
+		if err != nil {
+			return err
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return ErrNotFound
+		}
+
+		// Keep denormalized snapshots in sync on unpaid, non-reversed obligations (paid receipts stay immutable).
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE garbage_fee_payments
+			SET business_name = $1, registration_number = $2, business_type = $3, updated_at = $4
+			WHERE business_id = $5 AND status = 'unpaid' AND is_reversed = FALSE
+		`, b.BusinessName, b.RegistrationNumber, b.BusinessType, b.UpdatedAt, b.ID); err != nil {
+			return err
+		}
+
+		if auditMeta == nil {
+			auditMeta = map[string]any{}
+		}
+		auditMeta["registration_number"] = b.RegistrationNumber
+		auditMeta["price"] = b.Price
+		auditMeta["status"] = b.Status
+		return writeAuditTx(ctx, tx, actor, auditAction, "business", b.ID, auditMeta)
+	})
+	return mapScanErr(err)
+}
+
+func (r *sqlxRepository) GetPayments(ctx context.Context, actor ActorContext, filter PaymentFilterParams) ([]PaymentRecord, int, error) {
+	payments := make([]PaymentRecord, 0)
+	var total int
+
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		where := []string{"1=1"}
+		args := []interface{}{}
+		argIdx := 1
+
+		if !filter.IncludeReversed && filter.Status != "reversed" {
+			where = append(where, "is_reversed = FALSE")
+		}
+		if filter.FeeYear > 0 {
+			where = append(where, fmt.Sprintf("fee_year = $%d", argIdx))
+			args = append(args, filter.FeeYear)
+			argIdx++
+		}
+		if q := strings.TrimSpace(strings.ToLower(filter.Search)); q != "" {
+			pattern := "%" + escapeLike(q) + "%"
+			where = append(where, fmt.Sprintf(`(
+				LOWER(business_name) LIKE $%d ESCAPE '\' OR
+				LOWER(registration_number) LIKE $%d ESCAPE '\' OR
+				LOWER(COALESCE(receipt_number, '')) LIKE $%d ESCAPE '\'
+			)`, argIdx, argIdx, argIdx))
+			args = append(args, pattern)
+			argIdx++
+		}
+		if filter.Status != "" && filter.Status != "all" {
+			where = append(where, fmt.Sprintf("status = $%d", argIdx))
+			args = append(args, filter.Status)
+			argIdx++
+		}
+		if filter.Type != "" && filter.Type != "all" {
+			where = append(where, fmt.Sprintf("business_type = $%d", argIdx))
+			args = append(args, filter.Type)
+			argIdx++
+		}
+		if filter.BusinessID != "" {
+			where = append(where, fmt.Sprintf("business_id = $%d", argIdx))
+			args = append(args, filter.BusinessID)
+			argIdx++
+		}
+
+		whereSQL := strings.Join(where, " AND ")
+		if err := tx.GetContext(ctx, &total, "SELECT COUNT(*) FROM garbage_fee_payments WHERE "+whereSQL, args...); err != nil {
+			return err
+		}
+
+		page, limit := normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+		offset := (page - 1) * limit
+		query := fmt.Sprintf("SELECT %s FROM garbage_fee_payments WHERE %s ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d", paymentColumns, whereSQL, argIdx, argIdx+1)
+		args = append(args, limit, offset)
+		return tx.SelectContext(ctx, &payments, query, args...)
+	})
+	if payments == nil {
+		payments = []PaymentRecord{}
+	}
 	return payments, total, err
 }
 
-func (r *sqlxRepository) GetPaymentByID(id string) (*PaymentRecord, error) {
+func (r *sqlxRepository) GetPaymentByID(ctx context.Context, actor ActorContext, id string) (*PaymentRecord, error) {
 	var p PaymentRecord
-	err := r.db.Get(&p, "SELECT id, business_id, business_name, registration_number, business_type, fee_year, amount, status, payment_date, receipt_number, notes, created_at, updated_at FROM garbage_fee_payments WHERE id = $1", id)
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.GetContext(ctx, &p, "SELECT "+paymentColumns+" FROM garbage_fee_payments WHERE id = $1", id)
+	})
 	if err != nil {
-		return nil, err
+		return nil, mapScanErr(err)
 	}
 	return &p, nil
 }
 
-func (r *sqlxRepository) GetPaymentByBusinessAndYear(businessID string, year int) (*PaymentRecord, error) {
+func (r *sqlxRepository) GetActivePaymentByBusinessAndYear(ctx context.Context, actor ActorContext, businessID string, year int) (*PaymentRecord, error) {
 	var p PaymentRecord
-	err := r.db.Get(&p, "SELECT id, business_id, business_name, registration_number, business_type, fee_year, amount, status, payment_date, receipt_number, notes, created_at, updated_at FROM garbage_fee_payments WHERE business_id = $1 AND fee_year = $2", businessID, year)
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.GetContext(ctx, &p, "SELECT "+paymentColumns+" FROM garbage_fee_payments WHERE business_id = $1 AND fee_year = $2 AND is_reversed = FALSE", businessID, year)
+	})
 	if err != nil {
-		return nil, err
+		return nil, mapScanErr(err)
 	}
 	return &p, nil
 }
 
-func (r *sqlxRepository) CreatePayment(p *PaymentRecord) error {
-	query := `
-	INSERT INTO garbage_fee_payments (
-		id, business_id, business_name, registration_number, business_type,
-		fee_year, amount, status, payment_date, receipt_number, notes,
-		created_at, updated_at
-	) VALUES (
-		:id, :business_id, :business_name, :registration_number, :business_type,
-		:fee_year, :amount, :status, :payment_date, :receipt_number, :notes,
-		:created_at, :updated_at
-	)`
-	_, err := r.db.NamedExec(query, p)
-	return err
-}
-
-func (r *sqlxRepository) UpdatePayment(p *PaymentRecord) error {
-	query := `
-	UPDATE garbage_fee_payments SET
-		amount = :amount,
-		status = :status,
-		payment_date = :payment_date,
-		receipt_number = :receipt_number,
-		notes = :notes,
-		updated_at = :updated_at
-	WHERE id = :id`
-	_, err := r.db.NamedExec(query, p)
-	return err
-}
-
-func (r *sqlxRepository) DeletePayment(id string) error {
-	_, err := r.db.Exec("DELETE FROM garbage_fee_payments WHERE id = $1", id)
-	return err
-}
-
-func (r *sqlxRepository) GetAvailableYears() ([]int, error) {
-	var years []int
-	err := r.db.Select(&years, "SELECT DISTINCT fee_year FROM garbage_fee_payments ORDER BY fee_year DESC")
-	if err != nil || len(years) == 0 {
-		return []int{2026, 2025, 2024}, nil
+func (r *sqlxRepository) GetPaymentByIdempotencyKey(ctx context.Context, actor ActorContext, key string) (*PaymentRecord, error) {
+	var p PaymentRecord
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.GetContext(ctx, &p, "SELECT "+paymentColumns+" FROM garbage_fee_payments WHERE idempotency_key = $1", key)
+	})
+	if err != nil {
+		return nil, mapScanErr(err)
 	}
-	return years, nil
+	return &p, nil
 }
 
-func (r *sqlxRepository) GetDashboardStats(year int) (*DashboardStats, error) {
-	var totalExpected float64
-	var totalCollected float64
-	var totalBusinesses int
-	var paidBusinesses int
-	var unpaidBusinesses int
+func (r *sqlxRepository) RecordPaymentTx(ctx context.Context, actor ActorContext, p *PaymentRecord, autoReceipt bool, auditMeta map[string]any) (*PaymentRecord, error) {
+	var out *PaymentRecord
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		if p.IdempotencyKey != nil && strings.TrimSpace(*p.IdempotencyKey) != "" {
+			var existing PaymentRecord
+			err := tx.GetContext(ctx, &existing, "SELECT "+paymentColumns+" FROM garbage_fee_payments WHERE idempotency_key = $1", *p.IdempotencyKey)
+			if err == nil {
+				out = &existing
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 
-	row := r.db.QueryRow(`
-		SELECT 
-			COUNT(*),
-			COALESCE(SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN status = 'unpaid' THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(amount), 0),
-			COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0)
-		FROM garbage_fee_payments 
-		WHERE fee_year = $1
-	`, year)
+		// Lock the business row to serialize concurrent payments for the same business/year.
+		var lockedID string
+		if err := tx.GetContext(ctx, &lockedID, "SELECT id FROM businesses WHERE id = $1 FOR UPDATE", p.BusinessID); err != nil {
+			return mapScanErr(err)
+		}
 
-	if err := row.Scan(&totalBusinesses, &paidBusinesses, &unpaidBusinesses, &totalExpected, &totalCollected); err != nil {
+		var existingID string
+		err := tx.GetContext(ctx, &existingID, "SELECT id FROM garbage_fee_payments WHERE business_id = $1 AND fee_year = $2 AND is_reversed = FALSE FOR UPDATE", p.BusinessID, p.FeeYear)
+		if err == nil {
+			return fmt.Errorf("%w: an active fee record already exists for this business and year; use update or reversal instead", ErrConflict)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+
+		if p.Status == string(PaymentStatusPaid) && autoReceipt && (p.ReceiptNumber == nil || strings.TrimSpace(*p.ReceiptNumber) == "") {
+			seq, err := nextSequenceTx(ctx, tx, "REC", p.FeeYear)
+			if err != nil {
+				return err
+			}
+			rec := formatReceiptNo(p.FeeYear, seq)
+			p.ReceiptNumber = &rec
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO garbage_fee_payments (
+				id, business_id, business_name, registration_number, business_type,
+				fee_year, amount, status, payment_date, receipt_number, notes,
+				fee_override_reason, idempotency_key, is_reversed, created_by, updated_by, created_at, updated_at
+			) VALUES (
+				$1, $2, $3, $4, $5,
+				$6, $7, $8, NULLIF($9, '')::DATE, $10, $11,
+				$12, $13, FALSE, $14, $15, $16, $17
+			)
+		`, p.ID, p.BusinessID, p.BusinessName, p.RegistrationNumber, p.BusinessType,
+			p.FeeYear, p.Amount, p.Status, derefStr(p.PaymentDate), p.ReceiptNumber, p.Notes,
+			p.FeeOverrideReason, p.IdempotencyKey, p.CreatedBy, p.UpdatedBy, p.CreatedAt, p.UpdatedAt); err != nil {
+			return mapScanErr(err)
+		}
+
+		if auditMeta == nil {
+			auditMeta = map[string]any{}
+		}
+		auditMeta["business_id"] = p.BusinessID
+		auditMeta["fee_year"] = p.FeeYear
+		auditMeta["amount"] = p.Amount
+		auditMeta["status"] = p.Status
+		auditMeta["receipt_number"] = derefStr(p.ReceiptNumber)
+		if err := writeAuditTx(ctx, tx, actor, "GF_PAYMENT_RECORDED", "garbage_fee_payment", p.ID, auditMeta); err != nil {
+			return err
+		}
+
+		copied := *p
+		out = &copied
+		return nil
+	})
+	return out, err
+}
+
+func (r *sqlxRepository) UpdatePaymentTx(ctx context.Context, actor ActorContext, p *PaymentRecord, autoReceipt bool, auditMeta map[string]any) error {
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		if p.Status == string(PaymentStatusPaid) && autoReceipt && (p.ReceiptNumber == nil || strings.TrimSpace(*p.ReceiptNumber) == "") {
+			seq, err := nextSequenceTx(ctx, tx, "REC", p.FeeYear)
+			if err != nil {
+				return err
+			}
+			rec := formatReceiptNo(p.FeeYear, seq)
+			p.ReceiptNumber = &rec
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE garbage_fee_payments SET
+				amount = $1,
+				status = $2,
+				payment_date = NULLIF($3, '')::DATE,
+				receipt_number = $4,
+				notes = $5,
+				fee_override_reason = $6,
+				updated_by = $7,
+				updated_at = $8
+			WHERE id = $9 AND is_reversed = FALSE
+		`, p.Amount, p.Status, derefStr(p.PaymentDate), p.ReceiptNumber, p.Notes, p.FeeOverrideReason, p.UpdatedBy, p.UpdatedAt, p.ID)
+		if err != nil {
+			return mapScanErr(err)
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return ErrNotFound
+		}
+
+		if auditMeta == nil {
+			auditMeta = map[string]any{}
+		}
+		auditMeta["amount"] = p.Amount
+		auditMeta["status"] = p.Status
+		auditMeta["receipt_number"] = derefStr(p.ReceiptNumber)
+		return writeAuditTx(ctx, tx, actor, "GF_PAYMENT_UPDATED", "garbage_fee_payment", p.ID, auditMeta)
+	})
+	return err
+}
+
+func (r *sqlxRepository) ReversePaymentTx(ctx context.Context, actor ActorContext, id, reason string) (*PaymentRecord, error) {
+	var out PaymentRecord
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		err := tx.GetContext(ctx, &out, "SELECT "+paymentColumns+" FROM garbage_fee_payments WHERE id = $1 FOR UPDATE", id)
+		if err != nil {
+			return mapScanErr(err)
+		}
+		if out.IsReversed || out.Status == string(PaymentStatusReversed) {
+			return ErrAlreadyReversed
+		}
+
+		now := time.Now().UTC()
+		var actorID *int
+		if actor.UserID > 0 {
+			uid := actor.UserID
+			actorID = &uid
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE garbage_fee_payments
+			SET is_reversed = TRUE,
+				status = 'reversed',
+				reversed_at = $1,
+				reversed_by = $2,
+				reversal_reason = $3,
+				updated_by = $2,
+				updated_at = $1
+			WHERE id = $4
+		`, now, actorID, reason, id); err != nil {
+			return err
+		}
+
+		out.IsReversed = true
+		out.Status = string(PaymentStatusReversed)
+		out.ReversedAt = &now
+		out.ReversedBy = actorID
+		out.ReversalReason = &reason
+		out.UpdatedBy = actorID
+		out.UpdatedAt = now
+
+		return writeAuditTx(ctx, tx, actor, "GF_PAYMENT_REVERSED", "garbage_fee_payment", id, map[string]any{
+			"business_id":    out.BusinessID,
+			"fee_year":       out.FeeYear,
+			"amount":         out.Amount,
+			"receipt_number": derefStr(out.ReceiptNumber),
+			"reason":         reason,
+		})
+	})
+	if err != nil {
 		return nil, err
 	}
+	return &out, nil
+}
 
-	var rate float64
-	if totalExpected > 0 {
-		rate = math.Round((totalCollected/totalExpected)*1000) / 10
+func (r *sqlxRepository) GetCategories(ctx context.Context, actor ActorContext) ([]BusinessCategory, error) {
+	cats := make([]BusinessCategory, 0)
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.SelectContext(ctx, &cats, `
+			SELECT id, english_name, sinhala_name, price, formatted_price
+			FROM garbage_fee_categories
+			ORDER BY id ASC
+		`)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cats, nil
+}
+
+func (r *sqlxRepository) GetAvailableYears(ctx context.Context, actor ActorContext) ([]int, error) {
+	years := make([]int, 0)
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		return tx.SelectContext(ctx, &years, `
+			SELECT DISTINCT fee_year FROM garbage_fee_payments
+			WHERE is_reversed = FALSE
+			ORDER BY fee_year DESC
+		`)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return mergeCurrentYear(years), nil
+}
+
+func (r *sqlxRepository) GetDashboard(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*DashboardResponse, error) {
+	page, limit := normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	offset := (page - 1) * limit
+	resp := &DashboardResponse{
+		Year:           filter.Year,
+		AvailableYears: []int{},
+		Records:        []BusinessFeeRecord{},
+		BusinessTypes:  []string{},
+		Page:           page,
+		Limit:          limit,
 	}
 
-	return &DashboardStats{
-		TotalBusinesses:  totalBusinesses,
-		PaidBusinesses:   paidBusinesses,
-		UnpaidBusinesses: unpaidBusinesses,
-		TotalCollected:   totalCollected,
-		TotalExpected:    totalExpected,
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		var years []int
+		if err := tx.SelectContext(ctx, &years, `SELECT DISTINCT fee_year FROM garbage_fee_payments WHERE is_reversed = FALSE ORDER BY fee_year DESC`); err != nil {
+			return err
+		}
+		resp.AvailableYears = mergeCurrentYear(years)
+
+		// Compute authoritative KPIs in PostgreSQL (active businesses OR businesses with an active payment record for the year).
+		var kpi struct {
+			Total          int     `db:"total"`
+			Paid           int     `db:"paid"`
+			Unpaid         int     `db:"unpaid"`
+			TotalExpected  float64 `db:"total_expected"`
+			TotalCollected float64 `db:"total_collected"`
+		}
+		if err := tx.GetContext(ctx, &kpi, `
+			WITH year_rows AS (
+				SELECT
+					b.id AS business_id,
+					COALESCE(p.amount, b.price) AS amount,
+					COALESCE(p.status, 'unpaid') AS status
+				FROM businesses b
+				LEFT JOIN garbage_fee_payments p
+					ON p.business_id = b.id AND p.fee_year = $1 AND p.is_reversed = FALSE
+				WHERE (b.status = 'active' AND EXTRACT(YEAR FROM b.created_at AT TIME ZONE 'Asia/Colombo')::INT <= $1)
+				   OR p.id IS NOT NULL
+			)
+			SELECT
+				COUNT(*) AS total,
+				COALESCE(SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END), 0) AS paid,
+				COALESCE(SUM(CASE WHEN status <> 'paid' THEN 1 ELSE 0 END), 0) AS unpaid,
+				COALESCE(SUM(amount), 0) AS total_expected,
+				COALESCE(SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END), 0) AS total_collected
+			FROM year_rows
+		`, filter.Year); err != nil {
+			return err
+		}
+
+		expectedCents, _ := toCents(kpi.TotalExpected)
+		collectedCents, _ := toCents(kpi.TotalCollected)
+		resp.Stats = buildStats(kpi.Total, kpi.Paid, kpi.Unpaid, expectedCents, collectedCents)
+
+		var types []string
+		if err := tx.SelectContext(ctx, &types, `
+			SELECT DISTINCT b.business_type
+			FROM businesses b
+			LEFT JOIN garbage_fee_payments p
+				ON p.business_id = b.id AND p.fee_year = $1 AND p.is_reversed = FALSE
+			WHERE ((b.status = 'active' AND EXTRACT(YEAR FROM b.created_at AT TIME ZONE 'Asia/Colombo')::INT <= $1) OR p.id IS NOT NULL)
+			  AND b.business_type <> ''
+			ORDER BY b.business_type ASC
+		`, filter.Year); err != nil {
+			return err
+		}
+		if types != nil {
+			resp.BusinessTypes = types
+		}
+
+		where := []string{"1=1"}
+		args := []interface{}{filter.Year}
+		argIdx := 2
+		if q := strings.TrimSpace(strings.ToLower(filter.Search)); q != "" {
+			pat := "%" + escapeLike(q) + "%"
+			where = append(where, fmt.Sprintf(`(
+				LOWER(business_name) LIKE $%d ESCAPE '\' OR
+				LOWER(registration_number) LIKE $%d ESCAPE '\' OR
+				LOWER(owner_name) LIKE $%d ESCAPE '\' OR
+				LOWER(owner_id_number) LIKE $%d ESCAPE '\' OR
+				LOWER(address) LIKE $%d ESCAPE '\' OR
+				LOWER(contact_number) LIKE $%d ESCAPE '\' OR
+				LOWER(COALESCE(receipt_number, '')) LIKE $%d ESCAPE '\'
+			)`, argIdx, argIdx, argIdx, argIdx, argIdx, argIdx, argIdx))
+			args = append(args, pat)
+			argIdx++
+		}
+		if filter.Status == "paid" {
+			where = append(where, "status = 'paid'")
+		} else if filter.Status == "unpaid" {
+			where = append(where, "status <> 'paid'")
+		}
+		if filter.Type != "" && filter.Type != "all" {
+			where = append(where, fmt.Sprintf("business_type = $%d", argIdx))
+			args = append(args, filter.Type)
+			argIdx++
+		}
+
+		baseCTE := `
+			WITH year_rows AS (
+				SELECT
+					COALESCE(p.id, 'unbilled-' || b.id || '-' || $1::TEXT) AS id,
+					b.id AS business_id,
+					b.registration_number,
+					b.business_name,
+					b.owner_name,
+					b.owner_id_number,
+					b.business_type,
+					b.category_sinhala_name,
+					b.category_id,
+					b.address,
+					b.contact_number,
+					b.ward,
+					$1::INT AS fee_year,
+					COALESCE(p.amount, b.price) AS fee_amount,
+					COALESCE(p.status, 'unpaid') AS status,
+					CASE WHEN p.payment_date IS NULL THEN NULL ELSE TO_CHAR(p.payment_date, 'YYYY-MM-DD') END AS payment_date,
+					p.receipt_number,
+					b.created_at
+				FROM businesses b
+				LEFT JOIN garbage_fee_payments p
+					ON p.business_id = b.id AND p.fee_year = $1 AND p.is_reversed = FALSE
+				WHERE (b.status = 'active' AND EXTRACT(YEAR FROM b.created_at AT TIME ZONE 'Asia/Colombo')::INT <= $1)
+				   OR p.id IS NOT NULL
+			)
+		`
+		whereSQL := strings.Join(where, " AND ")
+		if err := tx.GetContext(ctx, &resp.Total, baseCTE+"SELECT COUNT(*) FROM year_rows WHERE "+whereSQL, args...); err != nil {
+			return err
+		}
+
+		args = append(args, limit, offset)
+		var rows []struct {
+			ID                  string  `db:"id"`
+			BusinessID          string  `db:"business_id"`
+			RegistrationNumber  string  `db:"registration_number"`
+			BusinessName        string  `db:"business_name"`
+			OwnerName           string  `db:"owner_name"`
+			OwnerIDNumber       string  `db:"owner_id_number"`
+			BusinessType        string  `db:"business_type"`
+			CategorySinhalaName string  `db:"category_sinhala_name"`
+			CategoryID          *int    `db:"category_id"`
+			Address             string  `db:"address"`
+			ContactNumber       string  `db:"contact_number"`
+			Ward                string  `db:"ward"`
+			FeeYear             int     `db:"fee_year"`
+			FeeAmount           float64 `db:"fee_amount"`
+			Status              string  `db:"status"`
+			PaymentDate         *string `db:"payment_date"`
+			ReceiptNumber       *string `db:"receipt_number"`
+		}
+		query := fmt.Sprintf(`%s SELECT id, business_id, registration_number, business_name, owner_name, owner_id_number,
+			business_type, category_sinhala_name, category_id, address, contact_number, ward,
+			fee_year, fee_amount, status, payment_date, receipt_number
+			FROM year_rows WHERE %s ORDER BY created_at DESC, business_id DESC LIMIT $%d OFFSET $%d`,
+			baseCTE, whereSQL, argIdx, argIdx+1)
+		if err := tx.SelectContext(ctx, &rows, query, args...); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			resp.Records = append(resp.Records, BusinessFeeRecord{
+				ID:                  row.ID,
+				BusinessID:          row.BusinessID,
+				RegistrationNumber:  row.RegistrationNumber,
+				BusinessName:        row.BusinessName,
+				OwnerName:           row.OwnerName,
+				OwnerIDNumber:       row.OwnerIDNumber,
+				BusinessType:        row.BusinessType,
+				CategorySinhalaName: row.CategorySinhalaName,
+				CategoryID:          row.CategoryID,
+				Address:             row.Address,
+				ContactNumber:       row.ContactNumber,
+				Ward:                row.Ward,
+				FeeYear:             row.FeeYear,
+				FeeAmount:           row.FeeAmount,
+				Status:              row.Status,
+				PaymentDate:         row.PaymentDate,
+				ReceiptNumber:       row.ReceiptNumber,
+			})
+		}
+		return nil
+	})
+	return resp, err
+}
+
+func (r *sqlxRepository) GetAnnualRecords(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*AnnualRecordsResponse, error) {
+	page, limit := normalizePagination(filter.Page, filter.Limit, MaxExportRowLimit)
+	offset := (page - 1) * limit
+	resp := &AnnualRecordsResponse{
+		Year:           filter.Year,
+		AvailableYears: []int{},
+		Records:        []AnnualRecordItem{},
+		Page:           page,
+		Limit:          limit,
+	}
+
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		var years []int
+		if err := tx.SelectContext(ctx, &years, `SELECT DISTINCT fee_year FROM garbage_fee_payments WHERE is_reversed = FALSE ORDER BY fee_year DESC`); err != nil {
+			return err
+		}
+		resp.AvailableYears = mergeCurrentYear(years)
+
+		var kpi struct {
+			Total          int     `db:"total"`
+			Paid           int     `db:"paid"`
+			Unpaid         int     `db:"unpaid"`
+			TotalExpected  float64 `db:"total_expected"`
+			TotalCollected float64 `db:"total_collected"`
+		}
+		if err := tx.GetContext(ctx, &kpi, `
+			WITH annual_rows AS (
+				SELECT
+					COALESCE(p.amount, b.price) AS amount,
+					COALESCE(p.status, 'unpaid') AS payment_status
+				FROM businesses b
+				LEFT JOIN garbage_fee_payments p
+					ON p.business_id = b.id AND p.fee_year = $1 AND p.is_reversed = FALSE
+				WHERE (b.status = 'active' AND EXTRACT(YEAR FROM b.created_at AT TIME ZONE 'Asia/Colombo')::INT <= $1)
+				   OR p.id IS NOT NULL
+			)
+			SELECT
+				COUNT(*) AS total,
+				COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN 1 ELSE 0 END), 0) AS paid,
+				COALESCE(SUM(CASE WHEN payment_status <> 'paid' THEN 1 ELSE 0 END), 0) AS unpaid,
+				COALESCE(SUM(amount), 0) AS total_expected,
+				COALESCE(SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END), 0) AS total_collected
+			FROM annual_rows
+		`, filter.Year); err != nil {
+			return err
+		}
+
+		expectedCents, _ := toCents(kpi.TotalExpected)
+		collectedCents, _ := toCents(kpi.TotalCollected)
+		resp.Stats = buildStats(kpi.Total, kpi.Paid, kpi.Unpaid, expectedCents, collectedCents)
+
+		where := []string{"1=1"}
+		args := []interface{}{filter.Year}
+		argIdx := 2
+		if q := strings.TrimSpace(strings.ToLower(filter.Search)); q != "" {
+			pat := "%" + escapeLike(q) + "%"
+			where = append(where, fmt.Sprintf(`(
+				LOWER(business_name) LIKE $%d ESCAPE '\' OR
+				LOWER(registration_number) LIKE $%d ESCAPE '\' OR
+				LOWER(owner_name) LIKE $%d ESCAPE '\' OR
+				LOWER(owner_id_number) LIKE $%d ESCAPE '\' OR
+				LOWER(address) LIKE $%d ESCAPE '\' OR
+				LOWER(COALESCE(receipt_number, '')) LIKE $%d ESCAPE '\'
+			)`, argIdx, argIdx, argIdx, argIdx, argIdx, argIdx))
+			args = append(args, pat)
+			argIdx++
+		}
+		if filter.Status != "" && filter.Status != "all" {
+			where = append(where, fmt.Sprintf("payment_status = $%d", argIdx))
+			args = append(args, filter.Status)
+			argIdx++
+		}
+		if filter.Type != "" && filter.Type != "all" {
+			where = append(where, fmt.Sprintf("business_type = $%d", argIdx))
+			args = append(args, filter.Type)
+			argIdx++
+		}
+
+		baseCTE := `
+			WITH annual_rows AS (
+				SELECT
+					b.id AS business_id,
+					b.registration_number,
+					b.business_name,
+					b.owner_name,
+					b.owner_id_number,
+					b.address,
+					b.contact_number,
+					b.business_type,
+					b.category_sinhala_name,
+					$1::INT AS fee_year,
+					COALESCE(p.amount, b.price) AS amount,
+					COALESCE(p.status, 'unpaid') AS payment_status,
+					CASE WHEN p.payment_date IS NULL THEN NULL ELSE TO_CHAR(p.payment_date, 'YYYY-MM-DD') END AS payment_date,
+					b.status AS business_status,
+					p.receipt_number,
+					p.notes,
+					b.created_at
+				FROM businesses b
+				LEFT JOIN garbage_fee_payments p
+					ON p.business_id = b.id AND p.fee_year = $1 AND p.is_reversed = FALSE
+				WHERE (b.status = 'active' AND EXTRACT(YEAR FROM b.created_at AT TIME ZONE 'Asia/Colombo')::INT <= $1)
+				   OR p.id IS NOT NULL
+			)
+		`
+		whereSQL := strings.Join(where, " AND ")
+		if err := tx.GetContext(ctx, &resp.Total, baseCTE+"SELECT COUNT(*) FROM annual_rows WHERE "+whereSQL, args...); err != nil {
+			return err
+		}
+
+		args = append(args, limit, offset)
+		var rows []struct {
+			BusinessID          string  `db:"business_id"`
+			RegistrationNumber  string  `db:"registration_number"`
+			BusinessName        string  `db:"business_name"`
+			OwnerName           string  `db:"owner_name"`
+			OwnerIDNumber       string  `db:"owner_id_number"`
+			Address             string  `db:"address"`
+			ContactNumber       string  `db:"contact_number"`
+			BusinessType        string  `db:"business_type"`
+			CategorySinhalaName string  `db:"category_sinhala_name"`
+			FeeYear             int     `db:"fee_year"`
+			Amount              float64 `db:"amount"`
+			PaymentStatus       string  `db:"payment_status"`
+			PaymentDate         *string `db:"payment_date"`
+			BusinessStatus      string  `db:"business_status"`
+			ReceiptNumber       *string `db:"receipt_number"`
+			Notes               *string `db:"notes"`
+		}
+		query := fmt.Sprintf(`%s SELECT business_id, registration_number, business_name, owner_name, owner_id_number,
+			address, contact_number, business_type, category_sinhala_name, fee_year,
+			amount, payment_status, payment_date, business_status, receipt_number, notes
+			FROM annual_rows WHERE %s ORDER BY registration_number ASC LIMIT $%d OFFSET $%d`,
+			baseCTE, whereSQL, argIdx, argIdx+1)
+		if err := tx.SelectContext(ctx, &rows, query, args...); err != nil {
+			return err
+		}
+		for _, row := range rows {
+			resp.Records = append(resp.Records, AnnualRecordItem{
+				BusinessID:          row.BusinessID,
+				RegistrationNumber:  row.RegistrationNumber,
+				BusinessName:        row.BusinessName,
+				OwnerName:           row.OwnerName,
+				OwnerIDNumber:       row.OwnerIDNumber,
+				Address:             row.Address,
+				ContactNumber:       row.ContactNumber,
+				BusinessType:        row.BusinessType,
+				CategorySinhalaName: row.CategorySinhalaName,
+				FeeYear:             row.FeeYear,
+				Amount:              row.Amount,
+				PaymentStatus:       row.PaymentStatus,
+				PaymentDate:         row.PaymentDate,
+				BusinessStatus:      row.BusinessStatus,
+				ReceiptNumber:       row.ReceiptNumber,
+				Notes:               row.Notes,
+			})
+		}
+		return nil
+	})
+	return resp, err
+}
+
+func (r *sqlxRepository) PeekNextRegistrationNumber(ctx context.Context, actor ActorContext, year int) (string, error) {
+	var lastVal int
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		err := tx.GetContext(ctx, &lastVal, "SELECT last_val FROM garbage_fee_sequences WHERE seq_type = 'REG' AND fee_year = $1", year)
+		if errors.Is(err, sql.ErrNoRows) {
+			lastVal = 0
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return formatRegNo(year, lastVal+1), nil
+}
+
+func (r *sqlxRepository) PeekNextReceiptNumber(ctx context.Context, actor ActorContext, year int) (string, error) {
+	var lastVal int
+	err := database.WithRLS(ctx, r.db, rlsFromActor(actor), func(tx *sqlx.Tx) error {
+		err := tx.GetContext(ctx, &lastVal, "SELECT last_val FROM garbage_fee_sequences WHERE seq_type = 'REC' AND fee_year = $1", year)
+		if errors.Is(err, sql.ErrNoRows) {
+			lastVal = 0
+			return nil
+		}
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return formatReceiptNo(year, lastVal+1), nil
+}
+
+func mergeCurrentYear(years []int) []int {
+	cur := colomboYear()
+	seen := map[int]bool{cur: true}
+	out := []int{cur}
+	for _, y := range years {
+		if !seen[y] {
+			seen[y] = true
+			out = append(out, y)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] > out[j] })
+	return out
+}
+
+func buildStats(total, paid, unpaid int, expectedCents, collectedCents int64) DashboardStats {
+	rate := 0.0
+	if expectedCents > 0 {
+		rate = float64((collectedCents*1000)/expectedCents) / 10.0
+	}
+	return DashboardStats{
+		TotalBusinesses:  total,
+		PaidBusinesses:   paid,
+		UnpaidBusinesses: unpaid,
+		TotalCollected:   fromCents(collectedCents),
+		TotalExpected:    fromCents(expectedCents),
 		CollectionRate:   rate,
-	}, nil
+	}
 }
 
-func (r *sqlxRepository) GetNextRegistrationNumber(year int) (string, error) {
-	var maxID string
-	prefix := fmt.Sprintf("BAL-BUS-%d-%%", year)
-	err := r.db.Get(&maxID, "SELECT registration_number FROM businesses WHERE registration_number LIKE $1 ORDER BY registration_number DESC LIMIT 1", prefix)
-	if err != nil || maxID == "" {
-		return fmt.Sprintf("BAL-BUS-%d-001", year), nil
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
 	}
-	parts := strings.Split(maxID, "-")
-	if len(parts) >= 4 {
-		seq, err := strconv.Atoi(parts[3])
-		if err == nil {
-			return fmt.Sprintf("BAL-BUS-%d-%03d", year, seq+1), nil
-		}
-	}
-	return fmt.Sprintf("BAL-BUS-%d-001", year), nil
-}
-
-func (r *sqlxRepository) GetNextReceiptNumber(year int) (string, error) {
-	var maxReceipt string
-	prefix := fmt.Sprintf("REC-%d-%%", year)
-	err := r.db.Get(&maxReceipt, "SELECT receipt_number FROM garbage_fee_payments WHERE receipt_number LIKE $1 ORDER BY receipt_number DESC LIMIT 1", prefix)
-	if err != nil || maxReceipt == "" {
-		return fmt.Sprintf("REC-%d-0001", year), nil
-	}
-	parts := strings.Split(maxReceipt, "-")
-	if len(parts) >= 3 {
-		seq, err := strconv.Atoi(parts[2])
-		if err == nil {
-			return fmt.Sprintf("REC-%d-%04d", year, seq+1), nil
-		}
-	}
-	return fmt.Sprintf("REC-%d-0001", year), nil
+	return *p
 }
 
 // =============================================================================
-// Thread-Safe In-Memory Implementation (Fallback & Scaffolding Mode)
+// Thread-Safe In-Memory Implementation (Development / Unit Tests Only)
 // =============================================================================
 
 type memoryRepository struct {
 	mu         sync.RWMutex
 	businesses []Business
 	payments   []PaymentRecord
+	sequences  map[string]int
+	auditLogs  []string
 }
 
 func newMemoryRepository() *memoryRepository {
-	mem := &memoryRepository{
-		businesses: make([]Business, 0),
-		payments:   make([]PaymentRecord, 0),
-	}
-	mem.seed()
-	return mem
-}
-
-func (m *memoryRepository) seed() {
-	now := time.Now()
-
-	// Initial Balangoda sample businesses
-	rawBusinesses := []struct {
-		id, regNo, name, owner, nic, bType, sinhala, ward, addr, phone, status string
-		price                                                                  float64
-		catID                                                                  *int
-		createdAt                                                              string
-	}{
-		{"biz-001", "BAL-BUS-2024-001", "Balangoda Commercial Hub", "Sunil K. Perera", "197812345678", "General Trade / Retail", "මිශ්ර වෙළෙඳාම", "Ward 01 - Balangoda Town", "No. 12, Main Street, Balangoda", "0712345678", "active", 4500, nil, "2024-01-15T00:00:00Z"},
-		{"biz-002", "BAL-BUS-2024-002", "K. G. Perera General Store", "Kamala G. Perera", "198256789012", "Retail Shops", "සිල්ලර කඩ", "Ward 03 - Pettigala", "No. 34, Temple Road, Balangoda", "0778901234", "active", 2500, intPtr(8), "2024-02-20T00:00:00Z"},
-		{"biz-003", "BAL-BUS-2024-003", "Balangoda Bakery & Sweets", "Priyantha D. Silva", "198590123456", "Bakeries", "බේකරි", "Ward 02 - Kirindigala", "No. 7, New Town Road, Balangoda", "0714567890", "active", 6500, intPtr(3), "2024-03-10T00:00:00Z"},
-		{"biz-004", "BAL-BUS-2024-004", "Sunrise Pharmacy (Pvt) Ltd", "Dr. Nimal R. Fernando", "197523456789", "Pharmacies", "බෙහෙත් වෙළඳසැල්", "Ward 06 - Hospital Road", "No. 56, Hospital Road, Balangoda", "0453456789", "active", 3200, intPtr(28), "2024-01-28T00:00:00Z"},
-		{"biz-005", "BAL-BUS-2024-005", "Ratnapura Road Hardware", "Lasantha P. Gunasekara", "198934567890", "Hardware Stores", "හාඩ්වෙයාර්", "Ward 04 - Meddekanda", "No. 89, Ratnapura Road, Balangoda", "0459012345", "active", 10000, intPtr(13), "2024-04-05T00:00:00Z"},
-		{"biz-006", "BAL-BUS-2024-006", "Lanka Textile Emporium", "Sandya A. Wijesinghe", "199145678901", "Clothing Stores", "රෙදි කඩ", "Ward 01 - Balangoda Town", "No. 23, Market Street, Balangoda", "0769876543", "inactive", 6500, intPtr(4), "2024-02-14T00:00:00Z"},
-		{"biz-007", "BAL-BUS-2024-007", "City Supermarket (Pvt) Ltd", "Ruwan C. Jayawardena", "198356789012", "Supermarkets", "සුපිරි වෙළඳසැල්", "Ward 12 - New Town", "No. 45, New Road, Balangoda", "0712233445", "active", 15600, intPtr(7), "2024-01-05T00:00:00Z"},
-		{"biz-008", "BAL-BUS-2024-008", "Green Valley Restaurant", "Malkanthi S. Ranasinghe", "198767890123", "Rice Shops, Restaurants, Tea & Coffee Shops", "බත් කඩ, ආපනශාලා, තේ කඩ, කෝපි කඩ", "Ward 03 - Pettigala", "No. 18, Court Road, Balangoda", "0783456789", "active", 3600, intPtr(5), "2024-03-25T00:00:00Z"},
-		{"biz-009", "BAL-BUS-2024-009", "Balangoda IT Solutions", "Kavinda T. Wickramasinghe", "199578901234", "Printing Services", "මුද්රණ කටයුතු", "Ward 07 - Barnes Ratwatte Mawatha", "No. 5, Station Road, Balangoda", "0701234567", "active", 2400, intPtr(18), "2024-05-12T00:00:00Z"},
-		{"biz-010", "BAL-BUS-2024-010", "Saman Guest Inn", "Gamini S. Dissanayake", "197289012345", "Guest Houses", "ගෙස්ට් හවුස්", "Ward 05 - Rassagala Road", "No. 3, Rassagala Road, Balangoda", "0452223344", "active", 6000, intPtr(1), "2024-01-20T00:00:00Z"},
-	}
-
-	for _, b := range rawBusinesses {
-		parsedTime, _ := time.Parse(time.RFC3339, b.createdAt)
-		if parsedTime.IsZero() {
-			parsedTime = now
-		}
-		m.businesses = append(m.businesses, Business{
-			ID:                  b.id,
-			RegistrationNumber:  b.regNo,
-			BusinessName:        b.name,
-			OwnerName:           b.owner,
-			OwnerIDNumber:       b.nic,
-			BusinessType:        b.bType,
-			CategorySinhalaName: b.sinhala,
-			CategoryID:          b.catID,
-			Price:               b.price,
-			Ward:                b.ward,
-			Address:             b.addr,
-			ContactNumber:       b.phone,
-			Status:              b.status,
-			CreatedAt:           parsedTime,
-			UpdatedAt:           parsedTime,
-		})
-	}
-
-	// Payments across 2024, 2025, 2026
-	type pSeed struct {
-		id, bID, bName, regNo, bType string
-		year                         int
-		amt                          float64
-		status                       string
-		payDate, recNo, notes        *string
-	}
-
-	pDate := func(s string) *string { return &s }
-
-	pData := []pSeed{
-		// 2026
-		{"PAY-2026-001", "biz-001", "Balangoda Commercial Hub", "BAL-BUS-2024-001", "General Trade / Retail", 2026, 4500, "paid", pDate("2026-02-14"), pDate("REC-2026-0841"), pDate("Annual fee paid in full via counter cash payment.")},
-		{"PAY-2026-002", "biz-002", "K. G. Perera General Store", "BAL-BUS-2024-002", "Retail Shops", 2026, 2500, "paid", pDate("2026-01-28"), pDate("REC-2026-0412"), pDate("Direct bank transfer payment confirmed.")},
-		{"PAY-2026-003", "biz-003", "Balangoda Bakery & Sweets", "BAL-BUS-2024-003", "Bakeries", 2026, 6500, "unpaid", nil, nil, pDate("First payment notice issued in January 2026.")},
-		{"PAY-2026-004", "biz-004", "Sunrise Pharmacy (Pvt) Ltd", "BAL-BUS-2024-004", "Pharmacies", 2026, 3200, "paid", pDate("2026-03-05"), pDate("REC-2026-1120"), pDate("Paid at Urban Council revenue counter.")},
-		{"PAY-2026-005", "biz-005", "Ratnapura Road Hardware", "BAL-BUS-2024-005", "Hardware Stores", 2026, 10000, "unpaid", nil, nil, pDate("Bill delivered. Awaiting proprietor confirmation.")},
-		{"PAY-2026-006", "biz-006", "Lanka Textile Emporium", "BAL-BUS-2024-006", "Clothing Stores", 2026, 6500, "unpaid", nil, nil, pDate("Follow-up reminder scheduled for next week.")},
-		{"PAY-2026-007", "biz-007", "City Supermarket (Pvt) Ltd", "BAL-BUS-2024-007", "Supermarkets", 2026, 15600, "paid", pDate("2026-04-02"), pDate("REC-2026-1590"), pDate("Corporate cheque payment cleared.")},
-		{"PAY-2026-008", "biz-008", "Green Valley Restaurant", "BAL-BUS-2024-008", "Rice Shops, Restaurants, Tea & Coffee Shops", 2026, 3600, "unpaid", nil, nil, pDate("Payment due date extended on request.")},
-		{"PAY-2026-009", "biz-009", "Balangoda IT Solutions", "BAL-BUS-2024-009", "Printing Services", 2026, 2400, "paid", pDate("2026-02-20"), pDate("REC-2026-0955"), pDate("Paid via online government portal.")},
-		{"PAY-2026-010", "biz-010", "Saman Guest Inn", "BAL-BUS-2024-010", "Guest Houses", 2026, 6000, "unpaid", nil, nil, pDate("Seasonal assessment pending proprietor review.")},
-
-		// 2025
-		{"PAY-2025-001", "biz-001", "Balangoda Commercial Hub", "BAL-BUS-2024-001", "General Trade / Retail", 2025, 4500, "paid", pDate("2025-02-10"), pDate("REC-2025-0720"), pDate("Receipt archived in council ledger.")},
-		{"PAY-2025-002", "biz-002", "K. G. Perera General Store", "BAL-BUS-2024-002", "Retail Shops", 2025, 2500, "paid", pDate("2025-01-20"), pDate("REC-2025-0210"), pDate("Paid at counter.")},
-		{"PAY-2025-003", "biz-003", "Balangoda Bakery & Sweets", "BAL-BUS-2024-003", "Bakeries", 2025, 6500, "paid", pDate("2025-03-15"), pDate("REC-2025-1034"), pDate("Cash payment.")},
-		{"PAY-2025-004", "biz-004", "Sunrise Pharmacy (Pvt) Ltd", "BAL-BUS-2024-004", "Pharmacies", 2025, 3200, "paid", pDate("2025-02-28"), pDate("REC-2025-0899"), pDate("Cheque payment.")},
-		{"PAY-2025-007", "biz-007", "City Supermarket (Pvt) Ltd", "BAL-BUS-2024-007", "Supermarkets", 2025, 15600, "paid", pDate("2025-03-30"), pDate("REC-2025-1310"), pDate("Direct deposit.")},
-
-		// 2024
-		{"PAY-2024-001", "biz-001", "Balangoda Commercial Hub", "BAL-BUS-2024-001", "General Trade / Retail", 2024, 4500, "paid", pDate("2024-02-15"), pDate("REC-2024-0610"), pDate("Settled in full.")},
-		{"PAY-2024-002", "biz-002", "K. G. Perera General Store", "BAL-BUS-2024-002", "Retail Shops", 2024, 2500, "paid", pDate("2024-01-25"), pDate("REC-2024-0150"), pDate("Cash counter.")},
-	}
-
-	for _, p := range pData {
-		m.payments = append(m.payments, PaymentRecord{
-			ID:                 p.id,
-			BusinessID:         p.bID,
-			BusinessName:       p.bName,
-			RegistrationNumber: p.regNo,
-			BusinessType:       p.bType,
-			FeeYear:            p.year,
-			Amount:             p.amt,
-			Status:             p.status,
-			PaymentDate:        p.payDate,
-			ReceiptNumber:      p.recNo,
-			Notes:              p.notes,
-			CreatedAt:          now,
-			UpdatedAt:          now,
-		})
+	return &memoryRepository{
+		businesses: []Business{},
+		payments:   []PaymentRecord{},
+		sequences:  map[string]int{},
+		auditLogs:  []string{},
 	}
 }
 
-func (m *memoryRepository) GetBusinesses(filter BusinessFilterParams) ([]Business, int, error) {
+func (m *memoryRepository) nextSeq(seqType string, year int) int {
+	key := fmt.Sprintf("%s-%d", seqType, year)
+	m.sequences[key]++
+	return m.sequences[key]
+}
+
+func (m *memoryRepository) GetBusinesses(_ context.Context, _ ActorContext, filter BusinessFilterParams) ([]Business, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	var result []Business
+	result := make([]Business, 0)
 	q := strings.TrimSpace(strings.ToLower(filter.Search))
-
 	for _, b := range m.businesses {
-		if q != "" {
-			nameMatch := strings.Contains(strings.ToLower(b.BusinessName), q)
-			ownerMatch := strings.Contains(strings.ToLower(b.OwnerName), q)
-			regMatch := strings.Contains(strings.ToLower(b.RegistrationNumber), q)
-			nicMatch := strings.Contains(strings.ToLower(b.OwnerIDNumber), q)
-			addrMatch := strings.Contains(strings.ToLower(b.Address), q)
-			if !nameMatch && !ownerMatch && !regMatch && !nicMatch && !addrMatch {
-				continue
-			}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(b.BusinessName), q) &&
+			!strings.Contains(strings.ToLower(b.OwnerName), q) &&
+			!strings.Contains(strings.ToLower(b.RegistrationNumber), q) &&
+			!strings.Contains(strings.ToLower(b.OwnerIDNumber), q) &&
+			!strings.Contains(strings.ToLower(b.Address), q) {
+			continue
 		}
-
 		if filter.Status != "" && filter.Status != "all" && b.Status != filter.Status {
 			continue
 		}
-
 		if filter.Type != "" && filter.Type != "all" && b.BusinessType != filter.Type {
 			continue
 		}
-
 		result = append(result, b)
 	}
+	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
 
 	total := len(result)
-
-	// Sort descending by created_at
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].CreatedAt.After(result[j].CreatedAt)
-	})
-
-	// Pagination
-	if filter.Limit > 0 {
-		start := (filter.Page - 1) * filter.Limit
-		if start < 0 {
-			start = 0
-		}
-		if start >= total {
-			return []Business{}, total, nil
-		}
-		end := start + filter.Limit
-		if end > total {
-			end = total
-		}
-		result = result[start:end]
+	page, limit := normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	start := (page - 1) * limit
+	if start >= total {
+		return []Business{}, total, nil
 	}
-
-	return result, total, nil
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	return result[start:end], total, nil
 }
 
-func (m *memoryRepository) GetBusinessByID(id string) (*Business, error) {
+func (m *memoryRepository) GetBusinessByID(_ context.Context, _ ActorContext, id string) (*Business, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	for _, b := range m.businesses {
 		if b.ID == id || b.RegistrationNumber == id {
-			copy := b
-			return &copy, nil
+			c := b
+			return &c, nil
 		}
 	}
-	return nil, fmt.Errorf("business not found with identifier %s", id)
+	return nil, ErrNotFound
 }
 
-func (m *memoryRepository) GetBusinessByRegNo(regNo string) (*Business, error) {
+func (m *memoryRepository) GetBusinessByRegNo(_ context.Context, _ ActorContext, regNo string) (*Business, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	for _, b := range m.businesses {
 		if b.RegistrationNumber == regNo {
-			copy := b
-			return &copy, nil
+			c := b
+			return &c, nil
 		}
 	}
-	return nil, fmt.Errorf("business not found with registration number %s", regNo)
+	return nil, ErrNotFound
 }
 
-func (m *memoryRepository) CreateBusiness(b *Business) error {
+func (m *memoryRepository) CreateBusinessTx(_ context.Context, _ ActorContext, b *Business, autoRegYear int, initialPayment *PaymentRecord, _ map[string]any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	for _, existing := range m.businesses {
-		if existing.RegistrationNumber == b.RegistrationNumber {
-			return fmt.Errorf("registration number %s already exists", b.RegistrationNumber)
+	if b.RegistrationNumber == "" {
+		b.RegistrationNumber = formatRegNo(autoRegYear, m.nextSeq("REG", autoRegYear))
+	}
+	for _, ex := range m.businesses {
+		if ex.RegistrationNumber == b.RegistrationNumber {
+			return fmt.Errorf("%w: registration number already exists", ErrConflict)
 		}
 	}
-
-	if b.CreatedAt.IsZero() {
-		b.CreatedAt = time.Now()
-	}
-	b.UpdatedAt = time.Now()
 	m.businesses = append(m.businesses, *b)
+	if initialPayment != nil {
+		initialPayment.BusinessID = b.ID
+		initialPayment.BusinessName = b.BusinessName
+		initialPayment.RegistrationNumber = b.RegistrationNumber
+		initialPayment.BusinessType = b.BusinessType
+		m.payments = append(m.payments, *initialPayment)
+	}
+	m.auditLogs = append(m.auditLogs, "GF_BUSINESS_CREATED:"+b.ID)
 	return nil
 }
 
-func (m *memoryRepository) UpdateBusiness(b *Business) error {
+func (m *memoryRepository) UpdateBusinessTx(_ context.Context, _ ActorContext, b *Business, auditAction string, _ map[string]any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	for i, existing := range m.businesses {
-		if existing.ID == b.ID {
-			b.UpdatedAt = time.Now()
+	found := false
+	for i, ex := range m.businesses {
+		if ex.ID == b.ID {
 			m.businesses[i] = *b
-			return nil
-		}
-	}
-	return fmt.Errorf("business not found with id %s", b.ID)
-}
-
-func (m *memoryRepository) DeleteBusiness(id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	idx := -1
-	for i, b := range m.businesses {
-		if b.ID == id {
-			idx = i
+			found = true
 			break
 		}
 	}
-	if idx == -1 {
-		return fmt.Errorf("business not found with id %s", id)
+	if !found {
+		return ErrNotFound
 	}
-
-	m.businesses = append(m.businesses[:idx], m.businesses[idx+1:]...)
-
-	// Cascade delete payments
-	var remainingPayments []PaymentRecord
-	for _, p := range m.payments {
-		if p.BusinessID != id {
-			remainingPayments = append(remainingPayments, p)
+	for i, p := range m.payments {
+		if p.BusinessID == b.ID && p.Status == string(PaymentStatusUnpaid) && !p.IsReversed {
+			m.payments[i].BusinessName = b.BusinessName
+			m.payments[i].RegistrationNumber = b.RegistrationNumber
+			m.payments[i].BusinessType = b.BusinessType
 		}
 	}
-	m.payments = remainingPayments
-
+	m.auditLogs = append(m.auditLogs, auditAction+":"+b.ID)
 	return nil
 }
 
-func (m *memoryRepository) GetPayments(filter PaymentFilterParams) ([]PaymentRecord, int, error) {
+func (m *memoryRepository) GetPayments(_ context.Context, _ ActorContext, filter PaymentFilterParams) ([]PaymentRecord, int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
-	var result []PaymentRecord
+	result := make([]PaymentRecord, 0)
 	q := strings.TrimSpace(strings.ToLower(filter.Search))
-
 	for _, p := range m.payments {
+		if !filter.IncludeReversed && filter.Status != "reversed" && p.IsReversed {
+			continue
+		}
 		if filter.FeeYear > 0 && p.FeeYear != filter.FeeYear {
 			continue
 		}
-
-		if q != "" {
-			nameMatch := strings.Contains(strings.ToLower(p.BusinessName), q)
-			regMatch := strings.Contains(strings.ToLower(p.RegistrationNumber), q)
-			recMatch := p.ReceiptNumber != nil && strings.Contains(strings.ToLower(*p.ReceiptNumber), q)
-			if !nameMatch && !regMatch && !recMatch {
-				continue
-			}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(p.BusinessName), q) &&
+			!strings.Contains(strings.ToLower(p.RegistrationNumber), q) &&
+			!strings.Contains(strings.ToLower(derefStr(p.ReceiptNumber)), q) {
+			continue
 		}
-
 		if filter.Status != "" && filter.Status != "all" && p.Status != filter.Status {
 			continue
 		}
-
 		if filter.Type != "" && filter.Type != "all" && p.BusinessType != filter.Type {
 			continue
 		}
-
 		if filter.BusinessID != "" && p.BusinessID != filter.BusinessID {
 			continue
 		}
-
 		result = append(result, p)
 	}
-
+	sort.Slice(result, func(i, j int) bool { return result[i].CreatedAt.After(result[j].CreatedAt) })
 	total := len(result)
-
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].CreatedAt.After(result[j].CreatedAt)
-	})
-
-	if filter.Limit > 0 {
-		start := (filter.Page - 1) * filter.Limit
-		if start < 0 {
-			start = 0
-		}
-		if start >= total {
-			return []PaymentRecord{}, total, nil
-		}
-		end := start + filter.Limit
-		if end > total {
-			end = total
-		}
-		result = result[start:end]
+	page, limit := normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	start := (page - 1) * limit
+	if start >= total {
+		return []PaymentRecord{}, total, nil
 	}
-
-	return result, total, nil
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	return result[start:end], total, nil
 }
 
-func (m *memoryRepository) GetPaymentByID(id string) (*PaymentRecord, error) {
+func (m *memoryRepository) GetPaymentByID(_ context.Context, _ ActorContext, id string) (*PaymentRecord, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	for _, p := range m.payments {
 		if p.ID == id {
-			copy := p
-			return &copy, nil
+			c := p
+			return &c, nil
 		}
 	}
-	return nil, fmt.Errorf("payment record not found with id %s", id)
+	return nil, ErrNotFound
 }
 
-func (m *memoryRepository) GetPaymentByBusinessAndYear(businessID string, year int) (*PaymentRecord, error) {
+func (m *memoryRepository) GetActivePaymentByBusinessAndYear(_ context.Context, _ ActorContext, businessID string, year int) (*PaymentRecord, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
 	for _, p := range m.payments {
-		if p.BusinessID == businessID && p.FeeYear == year {
-			copy := p
-			return &copy, nil
+		if p.BusinessID == businessID && p.FeeYear == year && !p.IsReversed {
+			c := p
+			return &c, nil
 		}
 	}
-	return nil, fmt.Errorf("payment record not found for business %s and year %d", businessID, year)
+	return nil, ErrNotFound
 }
 
-func (m *memoryRepository) CreatePayment(p *PaymentRecord) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	for _, existing := range m.payments {
-		if existing.BusinessID == p.BusinessID && existing.FeeYear == p.FeeYear {
-			return fmt.Errorf("payment record already exists for business %s in fee year %d", p.BusinessID, p.FeeYear)
+func (m *memoryRepository) GetPaymentByIdempotencyKey(_ context.Context, _ ActorContext, key string) (*PaymentRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, p := range m.payments {
+		if p.IdempotencyKey != nil && *p.IdempotencyKey == key {
+			c := p
+			return &c, nil
 		}
 	}
+	return nil, ErrNotFound
+}
 
-	if p.CreatedAt.IsZero() {
-		p.CreatedAt = time.Now()
+func (m *memoryRepository) RecordPaymentTx(_ context.Context, _ ActorContext, p *PaymentRecord, autoReceipt bool, _ map[string]any) (*PaymentRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.IdempotencyKey != nil && *p.IdempotencyKey != "" {
+		for _, ex := range m.payments {
+			if ex.IdempotencyKey != nil && *ex.IdempotencyKey == *p.IdempotencyKey {
+				c := ex
+				return &c, nil
+			}
+		}
 	}
-	p.UpdatedAt = time.Now()
+	for _, ex := range m.payments {
+		if ex.BusinessID == p.BusinessID && ex.FeeYear == p.FeeYear && !ex.IsReversed {
+			return nil, fmt.Errorf("%w: an active fee record already exists for this business and year", ErrConflict)
+		}
+	}
+	if p.Status == string(PaymentStatusPaid) && autoReceipt && (p.ReceiptNumber == nil || strings.TrimSpace(*p.ReceiptNumber) == "") {
+		rec := formatReceiptNo(p.FeeYear, m.nextSeq("REC", p.FeeYear))
+		p.ReceiptNumber = &rec
+	}
+	if p.ReceiptNumber != nil && !p.IsReversed {
+		for _, ex := range m.payments {
+			if !ex.IsReversed && ex.ReceiptNumber != nil && *ex.ReceiptNumber == *p.ReceiptNumber {
+				return nil, fmt.Errorf("%w: receipt number already exists", ErrConflict)
+			}
+		}
+	}
 	m.payments = append(m.payments, *p)
-	return nil
+	m.auditLogs = append(m.auditLogs, "GF_PAYMENT_RECORDED:"+p.ID)
+	c := *p
+	return &c, nil
 }
 
-func (m *memoryRepository) UpdatePayment(p *PaymentRecord) error {
+func (m *memoryRepository) UpdatePaymentTx(_ context.Context, _ ActorContext, p *PaymentRecord, autoReceipt bool, _ map[string]any) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	for i, existing := range m.payments {
-		if existing.ID == p.ID {
-			p.UpdatedAt = time.Now()
+	if p.Status == string(PaymentStatusPaid) && autoReceipt && (p.ReceiptNumber == nil || strings.TrimSpace(*p.ReceiptNumber) == "") {
+		rec := formatReceiptNo(p.FeeYear, m.nextSeq("REC", p.FeeYear))
+		p.ReceiptNumber = &rec
+	}
+	for i, ex := range m.payments {
+		if ex.ID == p.ID && !ex.IsReversed {
 			m.payments[i] = *p
+			m.auditLogs = append(m.auditLogs, "GF_PAYMENT_UPDATED:"+p.ID)
 			return nil
 		}
 	}
-	return fmt.Errorf("payment record not found with id %s", p.ID)
+	return ErrNotFound
 }
 
-func (m *memoryRepository) DeletePayment(id string) error {
+func (m *memoryRepository) ReversePaymentTx(_ context.Context, actor ActorContext, id, reason string) (*PaymentRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-
-	idx := -1
-	for i, p := range m.payments {
-		if p.ID == id {
-			idx = i
-			break
+	for i, ex := range m.payments {
+		if ex.ID == id {
+			if ex.IsReversed {
+				return nil, ErrAlreadyReversed
+			}
+			now := time.Now().UTC()
+			var uid *int
+			if actor.UserID > 0 {
+				v := actor.UserID
+				uid = &v
+			}
+			ex.IsReversed = true
+			ex.Status = string(PaymentStatusReversed)
+			ex.ReversedAt = &now
+			ex.ReversedBy = uid
+			ex.ReversalReason = &reason
+			ex.UpdatedBy = uid
+			ex.UpdatedAt = now
+			m.payments[i] = ex
+			m.auditLogs = append(m.auditLogs, "GF_PAYMENT_REVERSED:"+id)
+			c := ex
+			return &c, nil
 		}
 	}
-	if idx == -1 {
-		return fmt.Errorf("payment record not found with id %s", id)
-	}
-
-	m.payments = append(m.payments[:idx], m.payments[idx+1:]...)
-	return nil
+	return nil, ErrNotFound
 }
 
-func (m *memoryRepository) GetAvailableYears() ([]int, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	yearMap := make(map[int]bool)
-	yearMap[2026] = true
-	yearMap[2025] = true
-	yearMap[2024] = true
-
-	for _, p := range m.payments {
-		yearMap[p.FeeYear] = true
-	}
-
-	years := make([]int, 0, len(yearMap))
-	for y := range yearMap {
-		years = append(years, y)
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(years)))
-	return years, nil
+func (m *memoryRepository) GetCategories(_ context.Context, _ ActorContext) ([]BusinessCategory, error) {
+	out := make([]BusinessCategory, len(GazettedBusinessCategories))
+	copy(out, GazettedBusinessCategories)
+	return out, nil
 }
 
-func (m *memoryRepository) GetDashboardStats(year int) (*DashboardStats, error) {
+func (m *memoryRepository) GetAvailableYears(_ context.Context, _ ActorContext) ([]int, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-
-	totalBusinesses := 0
-	paidBusinesses := 0
-	unpaidBusinesses := 0
-	var totalExpected float64
-	var totalCollected float64
-
+	var years []int
 	for _, p := range m.payments {
-		if p.FeeYear == year {
-			totalBusinesses++
-			totalExpected += p.Amount
-			if p.Status == "paid" {
-				paidBusinesses++
-				totalCollected += p.Amount
-			} else {
-				unpaidBusinesses++
+		if !p.IsReversed {
+			years = append(years, p.FeeYear)
+		}
+	}
+	return mergeCurrentYear(years), nil
+}
+
+func (m *memoryRepository) GetDashboard(_ context.Context, _ ActorContext, filter DashboardFilterParams) (*DashboardResponse, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	page, limit := normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	records := make([]BusinessFeeRecord, 0)
+	typeSet := map[string]bool{}
+	var expectedCents, collectedCents int64
+	var paid, unpaid int
+	var years []int
+
+	payMap := map[string]PaymentRecord{}
+	for _, p := range m.payments {
+		if !p.IsReversed {
+			years = append(years, p.FeeYear)
+			if p.FeeYear == filter.Year {
+				payMap[p.BusinessID] = p
 			}
 		}
 	}
 
-	var rate float64
-	if totalExpected > 0 {
-		rate = math.Round((totalCollected/totalExpected)*1000) / 10
+	q := strings.TrimSpace(strings.ToLower(filter.Search))
+	for _, b := range m.businesses {
+		p, hasP := payMap[b.ID]
+		if !hasP && (b.Status != "active" || b.CreatedAt.In(colomboLoc()).Year() > filter.Year) {
+			continue
+		}
+		amt := b.Price
+		st := "unpaid"
+		id := fmt.Sprintf("unbilled-%s-%d", b.ID, filter.Year)
+		var pDate, recNo *string
+		if hasP {
+			amt = p.Amount
+			st = p.Status
+			id = p.ID
+			pDate = p.PaymentDate
+			recNo = p.ReceiptNumber
+		}
+		c, _ := toCents(amt)
+		expectedCents += c
+		if st == "paid" {
+			paid++
+			collectedCents += c
+		} else {
+			unpaid++
+		}
+		if b.BusinessType != "" {
+			typeSet[b.BusinessType] = true
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(b.BusinessName), q) &&
+			!strings.Contains(strings.ToLower(b.RegistrationNumber), q) &&
+			!strings.Contains(strings.ToLower(b.OwnerName), q) &&
+			!strings.Contains(strings.ToLower(b.OwnerIDNumber), q) &&
+			!strings.Contains(strings.ToLower(b.Address), q) &&
+			!strings.Contains(strings.ToLower(b.ContactNumber), q) &&
+			!strings.Contains(strings.ToLower(derefStr(recNo)), q) {
+			continue
+		}
+		if filter.Status == "paid" && st != "paid" {
+			continue
+		}
+		if filter.Status == "unpaid" && st == "paid" {
+			continue
+		}
+		if filter.Type != "" && filter.Type != "all" && b.BusinessType != filter.Type {
+			continue
+		}
+		records = append(records, BusinessFeeRecord{
+			ID: id, BusinessID: b.ID, RegistrationNumber: b.RegistrationNumber, BusinessName: b.BusinessName,
+			OwnerName: b.OwnerName, OwnerIDNumber: b.OwnerIDNumber, BusinessType: b.BusinessType,
+			CategorySinhalaName: b.CategorySinhalaName, CategoryID: b.CategoryID, Address: b.Address,
+			ContactNumber: b.ContactNumber, Ward: b.Ward, FeeYear: filter.Year, FeeAmount: amt,
+			Status: st, PaymentDate: pDate, ReceiptNumber: recNo,
+		})
 	}
-
-	return &DashboardStats{
-		TotalBusinesses:  totalBusinesses,
-		PaidBusinesses:   paidBusinesses,
-		UnpaidBusinesses: unpaidBusinesses,
-		TotalCollected:   totalCollected,
-		TotalExpected:    totalExpected,
-		CollectionRate:   rate,
+	types := make([]string, 0, len(typeSet))
+	for t := range typeSet {
+		types = append(types, t)
+	}
+	sort.Strings(types)
+	total := len(records)
+	start := (page - 1) * limit
+	if start >= total {
+		records = []BusinessFeeRecord{}
+	} else {
+		end := start + limit
+		if end > total {
+			end = total
+		}
+		records = records[start:end]
+	}
+	return &DashboardResponse{
+		Year: filter.Year, AvailableYears: mergeCurrentYear(years),
+		Stats:   buildStats(paid+unpaid, paid, unpaid, expectedCents, collectedCents),
+		Records: records, Total: total, Page: page, Limit: limit, BusinessTypes: types,
 	}, nil
 }
 
-func (m *memoryRepository) GetNextRegistrationNumber(year int) (string, error) {
+func (m *memoryRepository) GetAnnualRecords(_ context.Context, _ ActorContext, filter DashboardFilterParams) (*AnnualRecordsResponse, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	page, limit := normalizePagination(filter.Page, filter.Limit, MaxExportRowLimit)
+	records := make([]AnnualRecordItem, 0)
+	var expectedCents, collectedCents int64
+	var paid, unpaid int
+	var years []int
 
-	prefix := fmt.Sprintf("BAL-BUS-%d-", year)
-	maxNum := 0
-
-	for _, b := range m.businesses {
-		if strings.HasPrefix(b.RegistrationNumber, prefix) {
-			numPart := strings.TrimPrefix(b.RegistrationNumber, prefix)
-			if n, err := strconv.Atoi(numPart); err == nil && n > maxNum {
-				maxNum = n
-			}
-		}
-	}
-
-	return fmt.Sprintf("BAL-BUS-%d-%03d", year, maxNum+1), nil
-}
-
-func (m *memoryRepository) GetNextReceiptNumber(year int) (string, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-
-	prefix := fmt.Sprintf("REC-%d-", year)
-	maxNum := 0
-
+	payMap := map[string]PaymentRecord{}
 	for _, p := range m.payments {
-		if p.ReceiptNumber != nil && strings.HasPrefix(*p.ReceiptNumber, prefix) {
-			numPart := strings.TrimPrefix(*p.ReceiptNumber, prefix)
-			if n, err := strconv.Atoi(numPart); err == nil && n > maxNum {
-				maxNum = n
+		if !p.IsReversed {
+			years = append(years, p.FeeYear)
+			if p.FeeYear == filter.Year {
+				payMap[p.BusinessID] = p
 			}
 		}
 	}
-
-	return fmt.Sprintf("REC-%d-%04d", year, maxNum+1), nil
+	q := strings.TrimSpace(strings.ToLower(filter.Search))
+	for _, b := range m.businesses {
+		p, hasP := payMap[b.ID]
+		if !hasP && (b.Status != "active" || b.CreatedAt.In(colomboLoc()).Year() > filter.Year) {
+			continue
+		}
+		amt := b.Price
+		st := "unpaid"
+		var pDate, recNo, notes *string
+		if hasP {
+			amt = p.Amount
+			st = p.Status
+			pDate = p.PaymentDate
+			recNo = p.ReceiptNumber
+			notes = p.Notes
+		}
+		c, _ := toCents(amt)
+		expectedCents += c
+		if st == "paid" {
+			paid++
+			collectedCents += c
+		} else {
+			unpaid++
+		}
+		if q != "" &&
+			!strings.Contains(strings.ToLower(b.BusinessName), q) &&
+			!strings.Contains(strings.ToLower(b.RegistrationNumber), q) &&
+			!strings.Contains(strings.ToLower(b.OwnerName), q) &&
+			!strings.Contains(strings.ToLower(b.OwnerIDNumber), q) &&
+			!strings.Contains(strings.ToLower(b.Address), q) &&
+			!strings.Contains(strings.ToLower(derefStr(recNo)), q) {
+			continue
+		}
+		if filter.Status != "" && filter.Status != "all" && st != filter.Status {
+			continue
+		}
+		if filter.Type != "" && filter.Type != "all" && b.BusinessType != filter.Type {
+			continue
+		}
+		records = append(records, AnnualRecordItem{
+			BusinessID: b.ID, RegistrationNumber: b.RegistrationNumber, BusinessName: b.BusinessName,
+			OwnerName: b.OwnerName, OwnerIDNumber: b.OwnerIDNumber, Address: b.Address,
+			ContactNumber: b.ContactNumber, BusinessType: b.BusinessType, CategorySinhalaName: b.CategorySinhalaName,
+			FeeYear: filter.Year, Amount: amt, PaymentStatus: st, PaymentDate: pDate,
+			BusinessStatus: b.Status, ReceiptNumber: recNo, Notes: notes,
+		})
+	}
+	total := len(records)
+	start := (page - 1) * limit
+	if start >= total {
+		records = []AnnualRecordItem{}
+	} else {
+		end := start + limit
+		if end > total {
+			end = total
+		}
+		records = records[start:end]
+	}
+	return &AnnualRecordsResponse{
+		Year: filter.Year, AvailableYears: mergeCurrentYear(years),
+		Stats:   buildStats(paid+unpaid, paid, unpaid, expectedCents, collectedCents),
+		Records: records, Total: total, Page: page, Limit: limit,
+	}, nil
 }
 
-func intPtr(i int) *int {
-	return &i
+func (m *memoryRepository) PeekNextRegistrationNumber(_ context.Context, _ ActorContext, year int) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return formatRegNo(year, m.sequences[fmt.Sprintf("REG-%d", year)]+1), nil
+}
+
+func (m *memoryRepository) PeekNextReceiptNumber(_ context.Context, _ ActorContext, year int) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return formatReceiptNo(year, m.sequences[fmt.Sprintf("REC-%d", year)]+1), nil
 }

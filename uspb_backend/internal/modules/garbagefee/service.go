@@ -1,325 +1,494 @@
 package garbagefee
 
 import (
-	"errors"
+	"context"
 	"fmt"
-	"math"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
-// Service interface encapsulates business logic for garbage fee management
+// Service encapsulates validated, RLS-aware, audited Garbage Fee business logic.
 type Service interface {
-	ListBusinesses(filter BusinessFilterParams) ([]Business, int, error)
-	GetBusiness(id string) (*Business, error)
-	RegisterBusiness(req CreateBusinessRequest) (*Business, error)
-	UpdateBusiness(id string, req UpdateBusinessRequest) (*Business, error)
-	ToggleBusinessStatus(id string) (*Business, error)
-	DeleteBusiness(id string) error
+	ListBusinesses(ctx context.Context, actor ActorContext, filter BusinessFilterParams) ([]Business, int, error)
+	GetBusiness(ctx context.Context, actor ActorContext, id string) (*Business, error)
+	RegisterBusiness(ctx context.Context, actor ActorContext, req CreateBusinessRequest) (*Business, error)
+	UpdateBusiness(ctx context.Context, actor ActorContext, id string, req UpdateBusinessRequest) (*Business, error)
+	ToggleBusinessStatus(ctx context.Context, actor ActorContext, id string) (*Business, error)
 
-	ListPayments(filter PaymentFilterParams) ([]PaymentRecord, int, error)
-	GetPayment(id string) (*PaymentRecord, error)
-	RecordPayment(req CreatePaymentRequest) (*PaymentRecord, error)
-	UpdatePayment(id string, req UpdatePaymentRequest) (*PaymentRecord, error)
-	DeletePayment(id string) error
+	ListPayments(ctx context.Context, actor ActorContext, filter PaymentFilterParams) ([]PaymentRecord, int, error)
+	GetPayment(ctx context.Context, actor ActorContext, id string) (*PaymentRecord, error)
+	RecordPayment(ctx context.Context, actor ActorContext, req CreatePaymentRequest) (*PaymentRecord, error)
+	UpdatePayment(ctx context.Context, actor ActorContext, id string, req UpdatePaymentRequest) (*PaymentRecord, error)
+	ReversePayment(ctx context.Context, actor ActorContext, id, reason string) (*PaymentRecord, error)
 
-	GetDashboard(year int, search, status, businessType string) (*DashboardResponse, error)
-	GetAnnualRecords(year int, search, status, businessType string, page, limit int) (*AnnualRecordsResponse, error)
-	ListCategories() []BusinessCategory
-	GetNextRegistrationNumber(year int) (string, error)
-	GetNextReceiptNumber(year int) (string, error)
+	GetDashboard(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*DashboardResponse, error)
+	GetAnnualRecords(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*AnnualRecordsResponse, error)
+	ListCategories(ctx context.Context, actor ActorContext) ([]BusinessCategory, error)
+	GetNextRegistrationNumber(ctx context.Context, actor ActorContext, year int) (string, error)
+	GetNextReceiptNumber(ctx context.Context, actor ActorContext, year int) (string, error)
 }
 
 type service struct {
 	repo Repository
 }
 
-// NewService creates a new garbage fee service instance
+// NewService creates a new garbage fee service instance.
 func NewService(repo Repository) Service {
 	return &service{repo: repo}
 }
 
-func (s *service) ListBusinesses(filter BusinessFilterParams) ([]Business, int, error) {
-	return s.repo.GetBusinesses(filter)
+func (s *service) ListBusinesses(ctx context.Context, actor ActorContext, filter BusinessFilterParams) ([]Business, int, error) {
+	if filter.Status != "" && filter.Status != "all" && filter.Status != "active" && filter.Status != "inactive" {
+		return nil, 0, fmt.Errorf("%w: invalid status filter", ErrValidation)
+	}
+	filter.Page, filter.Limit = normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	return s.repo.GetBusinesses(ctx, actor, filter)
 }
 
-func (s *service) GetBusiness(id string) (*Business, error) {
-	return s.repo.GetBusinessByID(id)
+func (s *service) GetBusiness(ctx context.Context, actor ActorContext, id string) (*Business, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("%w: business ID is required", ErrValidation)
+	}
+	return s.repo.GetBusinessByID(ctx, actor, id)
 }
 
-func (s *service) RegisterBusiness(req CreateBusinessRequest) (*Business, error) {
+func findCategory(cats []BusinessCategory, id *int, name string) (*BusinessCategory, error) {
+	if id != nil {
+		if *id <= 0 {
+			return nil, fmt.Errorf("%w: invalid category ID", ErrValidation)
+		}
+		for i := range cats {
+			if cats[i].ID == *id {
+				return &cats[i], nil
+			}
+		}
+		return nil, fmt.Errorf("%w: unknown business category ID %d", ErrValidation, *id)
+	}
+	if norm := strings.TrimSpace(strings.ToLower(name)); norm != "" {
+		for i := range cats {
+			if strings.ToLower(cats[i].EnglishName) == norm || strings.ToLower(cats[i].SinhalaName) == norm {
+				return &cats[i], nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func resolveTariff(actor ActorContext, cat *BusinessCategory, requestedPrice *float64, overrideReason *string) (float64, *string, error) {
+	reason := nullIfEmpty(overrideReason)
+	if cat != nil && cat.Price != nil {
+		officialCents, _ := toCents(*cat.Price)
+		if requestedPrice != nil {
+			reqCents, err := validateMoney(*requestedPrice, false)
+			if err != nil {
+				return 0, nil, err
+			}
+			if reqCents != officialCents {
+				if actor.Role != RoleAdmin || reason == nil {
+					return 0, nil, fmt.Errorf("%w: fixed gazetted tariff for %s is LKR %.2f; overrides require ADMIN role and a written reason", ErrValidation, cat.EnglishName, *cat.Price)
+				}
+				return fromCents(reqCents), reason, nil
+			}
+		}
+		return fromCents(officialCents), nil, nil
+	}
+
+	if requestedPrice == nil {
+		return 0, reason, nil
+	}
+	cents, err := validateMoney(*requestedPrice, true)
+	if err != nil {
+		return 0, nil, err
+	}
+	return fromCents(cents), reason, nil
+}
+
+func (s *service) RegisterBusiness(ctx context.Context, actor ActorContext, req CreateBusinessRequest) (*Business, error) {
 	req.BusinessName = strings.TrimSpace(req.BusinessName)
-	if req.BusinessName == "" {
-		return nil, errors.New("business name is required")
-	}
-
 	req.OwnerName = strings.TrimSpace(req.OwnerName)
-	if req.OwnerName == "" {
-		return nil, errors.New("owner name is required")
-	}
-
 	req.Address = strings.TrimSpace(req.Address)
+	req.Ward = strings.TrimSpace(req.Ward)
+	req.BusinessType = strings.TrimSpace(req.BusinessType)
+	req.CategorySinhalaName = strings.TrimSpace(req.CategorySinhalaName)
+
+	if req.BusinessName == "" || len(req.BusinessName) > MaxTextLongLen {
+		return nil, fmt.Errorf("%w: business name is required (max %d chars)", ErrValidation, MaxTextLongLen)
+	}
+	if req.OwnerName == "" || len(req.OwnerName) > MaxTextLongLen {
+		return nil, fmt.Errorf("%w: owner name is required (max %d chars)", ErrValidation, MaxTextLongLen)
+	}
 	if req.Address == "" {
-		return nil, errors.New("address is required")
+		return nil, fmt.Errorf("%w: address is required", ErrValidation)
+	}
+	nic, err := validateOptionalNIC(req.OwnerIDNumber)
+	if err != nil {
+		return nil, err
+	}
+	phone, err := validatePhone(req.ContactNumber)
+	if err != nil {
+		return nil, err
 	}
 
-	req.ContactNumber = strings.TrimSpace(req.ContactNumber)
-	if req.ContactNumber == "" {
-		return nil, errors.New("contact telephone number is required")
+	status := strings.TrimSpace(strings.ToLower(req.Status))
+	if status == "" {
+		status = string(BusinessStatusActive)
+	} else if status != string(BusinessStatusActive) && status != string(BusinessStatusInactive) {
+		return nil, fmt.Errorf("%w: status must be 'active' or 'inactive'", ErrValidation)
 	}
 
-	targetYear := time.Now().Year()
-	if req.FeeYear != nil && *req.FeeYear > 2000 {
+	targetYear := colomboYear()
+	if req.FeeYear != nil {
+		if err := validateFeeYear(*req.FeeYear); err != nil {
+			return nil, err
+		}
 		targetYear = *req.FeeYear
 	}
 
-	// Auto-generate registration number if not provided
 	regNo := strings.TrimSpace(req.RegistrationNumber)
-	if regNo == "" {
-		generated, err := s.repo.GetNextRegistrationNumber(targetYear)
-		if err != nil {
-			return nil, fmt.Errorf("failed to generate registration number: %w", err)
-		}
-		regNo = generated
+	if len(regNo) > MaxTextShortLen {
+		return nil, fmt.Errorf("%w: registration number too long", ErrValidation)
 	}
 
-	// Look up category if specified
+	cats, err := s.repo.GetCategories(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	cat, err := findCategory(cats, req.CategoryID, req.BusinessType)
+	if err != nil {
+		return nil, err
+	}
+	if cat == nil && req.BusinessType == "" {
+		return nil, fmt.Errorf("%w: business category or type is required", ErrValidation)
+	}
+
 	var catID *int
-	bType := strings.TrimSpace(req.BusinessType)
-	sinhalaName := strings.TrimSpace(req.CategorySinhalaName)
-	var establishedPrice float64
-
-	if req.CategoryID != nil && *req.CategoryID > 0 {
-		cat := FindCategoryByID(*req.CategoryID)
-		if cat != nil {
-			catID = &cat.ID
-			if bType == "" {
-				bType = cat.EnglishName
-			}
-			if sinhalaName == "" {
-				sinhalaName = cat.SinhalaName
-			}
-			if cat.Price != nil {
-				establishedPrice = *cat.Price
-			}
-		}
-	} else if bType != "" {
-		cat := FindCategoryByName(bType)
-		if cat != nil {
-			catID = &cat.ID
-			if sinhalaName == "" {
-				sinhalaName = cat.SinhalaName
-			}
-			if cat.Price != nil {
-				establishedPrice = *cat.Price
-			}
-		}
+	bType := req.BusinessType
+	sinhalaName := req.CategorySinhalaName
+	if cat != nil {
+		id := cat.ID
+		catID = &id
+		bType = cat.EnglishName
+		sinhalaName = cat.SinhalaName
 	}
 
-	if req.Price != nil && *req.Price > 0 {
-		establishedPrice = *req.Price
+	price, overrideReason, err := resolveTariff(actor, cat, req.Price, req.FeeOverrideReason)
+	if err != nil {
+		return nil, err
 	}
 
-	status := "active"
-	if req.Status == "inactive" {
-		status = "inactive"
+	if req.Ward == "" {
+		req.Ward = "Ward 01 - Balangoda Town"
+	} else if len(req.Ward) > MaxTextMedLen {
+		return nil, fmt.Errorf("%w: ward name too long", ErrValidation)
 	}
 
-	ward := strings.TrimSpace(req.Ward)
-	if ward == "" {
-		ward = "Ward 01 - Balangoda Town"
+	now := time.Now().UTC()
+	var actorID *int
+	if actor.UserID > 0 {
+		id := actor.UserID
+		actorID = &id
 	}
-
-	businessID := fmt.Sprintf("biz-%d", time.Now().UnixNano()%1000000)
 
 	business := &Business{
-		ID:                  businessID,
+		ID:                  "biz-" + uuid.NewString(),
 		RegistrationNumber:  regNo,
 		BusinessName:        req.BusinessName,
 		OwnerName:           req.OwnerName,
-		OwnerIDNumber:       strings.TrimSpace(req.OwnerIDNumber),
+		OwnerIDNumber:       nic,
 		BusinessType:        bType,
 		CategorySinhalaName: sinhalaName,
 		CategoryID:          catID,
-		Price:               establishedPrice,
-		Ward:                ward,
+		Price:               price,
+		FeeOverrideReason:   overrideReason,
+		Ward:                req.Ward,
 		Address:             req.Address,
-		ContactNumber:       req.ContactNumber,
+		ContactNumber:       phone,
 		Status:              status,
-		CreatedAt:           time.Now(),
-		UpdatedAt:           time.Now(),
+		CreatedBy:           actorID,
+		UpdatedBy:           actorID,
+		CreatedAt:           now,
+		UpdatedAt:           now,
 	}
 
-	if err := s.repo.CreateBusiness(business); err != nil {
+	var initialPayment *PaymentRecord
+	if status == string(BusinessStatusActive) {
+		note := fmt.Sprintf("Initial annual assessment for %d.", targetYear)
+		initialPayment = &PaymentRecord{
+			ID:                "pay-" + uuid.NewString(),
+			FeeYear:           targetYear,
+			Amount:            business.Price,
+			Status:            string(PaymentStatusUnpaid),
+			Notes:             &note,
+			FeeOverrideReason: overrideReason,
+			CreatedBy:         actorID,
+			UpdatedBy:         actorID,
+			CreatedAt:         now,
+			UpdatedAt:         now,
+		}
+	}
+
+	if err := s.repo.CreateBusinessTx(ctx, actor, business, targetYear, initialPayment, nil); err != nil {
 		return nil, err
 	}
-
-	// Create initial unpaid fee assessment for the active fee year
-	pID := fmt.Sprintf("PAY-%d-%03d", targetYear, time.Now().UnixNano()%1000)
-	note := fmt.Sprintf("Initial assessment for newly registered business (%s).", regNo)
-	_ = s.repo.CreatePayment(&PaymentRecord{
-		ID:                 pID,
-		BusinessID:         business.ID,
-		BusinessName:       business.BusinessName,
-		RegistrationNumber: business.RegistrationNumber,
-		BusinessType:       business.BusinessType,
-		FeeYear:            targetYear,
-		Amount:             business.Price,
-		Status:             "unpaid",
-		Notes:              &note,
-		CreatedAt:          time.Now(),
-		UpdatedAt:          time.Now(),
-	})
-
 	return business, nil
 }
 
-func (s *service) UpdateBusiness(id string, req UpdateBusinessRequest) (*Business, error) {
-	business, err := s.repo.GetBusinessByID(id)
+func (s *service) UpdateBusiness(ctx context.Context, actor ActorContext, id string, req UpdateBusinessRequest) (*Business, error) {
+	business, err := s.repo.GetBusinessByID(ctx, actor, strings.TrimSpace(id))
 	if err != nil {
 		return nil, err
 	}
 
-	if req.BusinessName != nil && strings.TrimSpace(*req.BusinessName) != "" {
-		business.BusinessName = strings.TrimSpace(*req.BusinessName)
+	if req.BusinessName != nil {
+		v := strings.TrimSpace(*req.BusinessName)
+		if v == "" || len(v) > MaxTextLongLen {
+			return nil, fmt.Errorf("%w: invalid business name", ErrValidation)
+		}
+		business.BusinessName = v
 	}
-	if req.OwnerName != nil && strings.TrimSpace(*req.OwnerName) != "" {
-		business.OwnerName = strings.TrimSpace(*req.OwnerName)
+	if req.RegistrationNumber != nil {
+		v := strings.TrimSpace(*req.RegistrationNumber)
+		if v == "" || len(v) > MaxTextShortLen {
+			return nil, fmt.Errorf("%w: invalid registration number", ErrValidation)
+		}
+		business.RegistrationNumber = v
+	}
+	if req.OwnerName != nil {
+		v := strings.TrimSpace(*req.OwnerName)
+		if v == "" || len(v) > MaxTextLongLen {
+			return nil, fmt.Errorf("%w: invalid owner name", ErrValidation)
+		}
+		business.OwnerName = v
 	}
 	if req.OwnerIDNumber != nil {
-		business.OwnerIDNumber = strings.TrimSpace(*req.OwnerIDNumber)
+		nic, err := validateOptionalNIC(*req.OwnerIDNumber)
+		if err != nil {
+			return nil, err
+		}
+		business.OwnerIDNumber = nic
 	}
-	if req.Address != nil && strings.TrimSpace(*req.Address) != "" {
-		business.Address = strings.TrimSpace(*req.Address)
+	if req.Address != nil {
+		v := strings.TrimSpace(*req.Address)
+		if v == "" {
+			return nil, fmt.Errorf("%w: address cannot be empty", ErrValidation)
+		}
+		business.Address = v
 	}
-	if req.ContactNumber != nil && strings.TrimSpace(*req.ContactNumber) != "" {
-		business.ContactNumber = strings.TrimSpace(*req.ContactNumber)
+	if req.ContactNumber != nil {
+		phone, err := validatePhone(*req.ContactNumber)
+		if err != nil {
+			return nil, err
+		}
+		business.ContactNumber = phone
 	}
-	if req.Ward != nil && strings.TrimSpace(*req.Ward) != "" {
-		business.Ward = strings.TrimSpace(*req.Ward)
+	if req.Ward != nil {
+		v := strings.TrimSpace(*req.Ward)
+		if len(v) > MaxTextMedLen {
+			return nil, fmt.Errorf("%w: ward name too long", ErrValidation)
+		}
+		if v != "" {
+			business.Ward = v
+		}
 	}
-	if req.Status != nil && (*req.Status == "active" || *req.Status == "inactive") {
-		business.Status = *req.Status
+	if req.Status != nil {
+		v := strings.TrimSpace(strings.ToLower(*req.Status))
+		if v != string(BusinessStatusActive) && v != string(BusinessStatusInactive) {
+			return nil, fmt.Errorf("%w: status must be 'active' or 'inactive'", ErrValidation)
+		}
+		business.Status = v
 	}
-	if req.Price != nil && *req.Price >= 0 {
-		business.Price = *req.Price
+
+	cats, err := s.repo.GetCategories(ctx, actor)
+	if err != nil {
+		return nil, err
 	}
-	if req.BusinessType != nil && strings.TrimSpace(*req.BusinessType) != "" {
-		business.BusinessType = strings.TrimSpace(*req.BusinessType)
-	}
-	if req.CategorySinhalaName != nil {
-		business.CategorySinhalaName = strings.TrimSpace(*req.CategorySinhalaName)
-	}
+	var currentCat *BusinessCategory
 	if req.CategoryID != nil {
-		business.CategoryID = req.CategoryID
+		cat, err := findCategory(cats, req.CategoryID, "")
+		if err != nil {
+			return nil, err
+		}
+		currentCat = cat
+		cid := cat.ID
+		business.CategoryID = &cid
+		business.BusinessType = cat.EnglishName
+		business.CategorySinhalaName = cat.SinhalaName
+	} else if req.BusinessType != nil {
+		v := strings.TrimSpace(*req.BusinessType)
+		if v == "" || len(v) > MaxTextLongLen {
+			return nil, fmt.Errorf("%w: invalid business type", ErrValidation)
+		}
+		business.BusinessType = v
+		if cat, _ := findCategory(cats, nil, v); cat != nil {
+			currentCat = cat
+			cid := cat.ID
+			business.CategoryID = &cid
+			business.CategorySinhalaName = cat.SinhalaName
+		}
+	} else if business.CategoryID != nil {
+		currentCat, _ = findCategory(cats, business.CategoryID, "")
 	}
 
-	business.UpdatedAt = time.Now()
-	if err := s.repo.UpdateBusiness(business); err != nil {
+	if req.Price != nil || (req.CategoryID != nil && currentCat != nil && currentCat.Price != nil) {
+		price, reason, err := resolveTariff(actor, currentCat, req.Price, req.FeeOverrideReason)
+		if err != nil {
+			return nil, err
+		}
+		business.Price = price
+		business.FeeOverrideReason = reason
+	}
+
+	if actor.UserID > 0 {
+		uid := actor.UserID
+		business.UpdatedBy = &uid
+	}
+	business.UpdatedAt = time.Now().UTC()
+
+	if err := s.repo.UpdateBusinessTx(ctx, actor, business, "GF_BUSINESS_UPDATED", nil); err != nil {
 		return nil, err
 	}
-
 	return business, nil
 }
 
-func (s *service) ToggleBusinessStatus(id string) (*Business, error) {
-	business, err := s.repo.GetBusinessByID(id)
+func (s *service) ToggleBusinessStatus(ctx context.Context, actor ActorContext, id string) (*Business, error) {
+	business, err := s.repo.GetBusinessByID(ctx, actor, strings.TrimSpace(id))
 	if err != nil {
 		return nil, err
 	}
-
-	if business.Status == "active" {
-		business.Status = "inactive"
+	if business.Status == string(BusinessStatusActive) {
+		business.Status = string(BusinessStatusInactive)
 	} else {
-		business.Status = "active"
+		business.Status = string(BusinessStatusActive)
 	}
-
-	business.UpdatedAt = time.Now()
-	if err := s.repo.UpdateBusiness(business); err != nil {
+	if actor.UserID > 0 {
+		uid := actor.UserID
+		business.UpdatedBy = &uid
+	}
+	business.UpdatedAt = time.Now().UTC()
+	if err := s.repo.UpdateBusinessTx(ctx, actor, business, "GF_BUSINESS_STATUS_TOGGLED", nil); err != nil {
 		return nil, err
 	}
-
 	return business, nil
 }
 
-func (s *service) DeleteBusiness(id string) error {
-	return s.repo.DeleteBusiness(id)
+func (s *service) ListPayments(ctx context.Context, actor ActorContext, filter PaymentFilterParams) ([]PaymentRecord, int, error) {
+	if filter.Status != "" && filter.Status != "all" &&
+		filter.Status != "paid" && filter.Status != "unpaid" && filter.Status != "reversed" {
+		return nil, 0, fmt.Errorf("%w: invalid payment status filter", ErrValidation)
+	}
+	filter.Page, filter.Limit = normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	return s.repo.GetPayments(ctx, actor, filter)
 }
 
-func (s *service) ListPayments(filter PaymentFilterParams) ([]PaymentRecord, int, error) {
-	return s.repo.GetPayments(filter)
+func (s *service) GetPayment(ctx context.Context, actor ActorContext, id string) (*PaymentRecord, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil, fmt.Errorf("%w: payment ID is required", ErrValidation)
+	}
+	return s.repo.GetPaymentByID(ctx, actor, id)
 }
 
-func (s *service) GetPayment(id string) (*PaymentRecord, error) {
-	return s.repo.GetPaymentByID(id)
-}
-
-func (s *service) RecordPayment(req CreatePaymentRequest) (*PaymentRecord, error) {
+func (s *service) RecordPayment(ctx context.Context, actor ActorContext, req CreatePaymentRequest) (*PaymentRecord, error) {
+	req.BusinessID = strings.TrimSpace(req.BusinessID)
 	if req.BusinessID == "" {
-		return nil, errors.New("business ID is required")
+		return nil, fmt.Errorf("%w: business ID is required", ErrValidation)
 	}
-	if req.FeeYear < 2000 {
-		return nil, errors.New("valid fee year is required (e.g. 2026)")
+	if err := validateFeeYear(req.FeeYear); err != nil {
+		return nil, err
 	}
 
-	business, err := s.repo.GetBusinessByID(req.BusinessID)
+	status := strings.TrimSpace(strings.ToLower(req.Status))
+	if status != string(PaymentStatusPaid) && status != string(PaymentStatusUnpaid) {
+		return nil, fmt.Errorf("%w: payment status must be 'paid' or 'unpaid'", ErrValidation)
+	}
+
+	business, err := s.repo.GetBusinessByID(ctx, actor, req.BusinessID)
 	if err != nil {
-		return nil, fmt.Errorf("business not found: %w", err)
+		return nil, err
 	}
 
-	amount := req.Amount
-	if amount <= 0 {
-		amount = business.Price
+	officialCents, err := toCents(business.Price)
+	if err != nil {
+		return nil, err
+	}
+	overrideReason := nullIfEmpty(req.FeeOverrideReason)
+
+	var amount float64
+	if req.Amount == nil {
+		if status == string(PaymentStatusPaid) && officialCents <= 0 {
+			return nil, fmt.Errorf("%w: assessed fee amount is required before marking paid", ErrValidation)
+		}
+		amount = fromCents(officialCents)
+	} else {
+		allowZero := status == string(PaymentStatusUnpaid)
+		reqCents, err := validateMoney(*req.Amount, allowZero)
+		if err != nil {
+			return nil, err
+		}
+		if officialCents > 0 && reqCents != officialCents {
+			if actor.Role != RoleAdmin || overrideReason == nil {
+				return nil, fmt.Errorf("%w: payment amount (LKR %.2f) does not match assessed annual fee (LKR %.2f); overrides require ADMIN role and a written reason", ErrValidation, fromCents(reqCents), fromCents(officialCents))
+			}
+		}
+		amount = fromCents(reqCents)
 	}
 
-	status := "unpaid"
-	if req.Status == "paid" {
-		status = "paid"
+	notes := nullIfEmpty(req.Notes)
+	if notes != nil && len(*notes) > MaxNotesLen {
+		return nil, fmt.Errorf("%w: notes exceed max length of %d", ErrValidation, MaxNotesLen)
 	}
 
 	var paymentDate *string
 	var receiptNumber *string
+	autoReceipt := false
 
-	if status == "paid" {
+	if status == string(PaymentStatusPaid) {
 		if req.PaymentDate != nil && strings.TrimSpace(*req.PaymentDate) != "" {
-			d := strings.TrimSpace(*req.PaymentDate)
-			paymentDate = &d
+			validDate, err := validateDateString(*req.PaymentDate)
+			if err != nil {
+				return nil, err
+			}
+			paymentDate = &validDate
 		} else {
-			today := time.Now().Format("2006-01-02")
+			today := colomboToday()
 			paymentDate = &today
 		}
 
 		if req.ReceiptNumber != nil && strings.TrimSpace(*req.ReceiptNumber) != "" {
+			// Prevent arbitrary receipt spoofing or sequence poisoning by non-admins.
+			if actor.Role != RoleAdmin {
+				return nil, fmt.Errorf("%w: receipt numbers are assigned automatically by the server; leave blank", ErrValidation)
+			}
 			rec := strings.TrimSpace(*req.ReceiptNumber)
+			if len(rec) > MaxTextShortLen {
+				return nil, fmt.Errorf("%w: receipt number too long", ErrValidation)
+			}
 			receiptNumber = &rec
 		} else {
-			generatedRec, _ := s.repo.GetNextReceiptNumber(req.FeeYear)
-			receiptNumber = &generatedRec
+			autoReceipt = true
 		}
 	}
 
-	// Check if payment record already exists for this business and year
-	existing, err := s.repo.GetPaymentByBusinessAndYear(business.ID, req.FeeYear)
-	if err == nil && existing != nil {
-		// Update existing record
-		existing.Amount = amount
-		existing.Status = status
-		existing.PaymentDate = paymentDate
-		existing.ReceiptNumber = receiptNumber
-		if req.Notes != nil {
-			existing.Notes = req.Notes
+	var idemKey *string
+	if k := strings.TrimSpace(req.IdempotencyKey); k != "" {
+		if len(k) > 128 {
+			return nil, fmt.Errorf("%w: idempotency key too long", ErrValidation)
 		}
-		existing.UpdatedAt = time.Now()
-		if err := s.repo.UpdatePayment(existing); err != nil {
-			return nil, err
-		}
-		return existing, nil
+		idemKey = &k
 	}
 
-	pID := fmt.Sprintf("PAY-%d-%03d", req.FeeYear, time.Now().UnixNano()%10000)
+	now := time.Now().UTC()
+	var actorID *int
+	if actor.UserID > 0 {
+		uid := actor.UserID
+		actorID = &uid
+	}
+
 	record := &PaymentRecord{
-		ID:                 pID,
+		ID:                 "pay-" + uuid.NewString(),
 		BusinessID:         business.ID,
 		BusinessName:       business.BusinessName,
 		RegistrationNumber: business.RegistrationNumber,
@@ -329,389 +498,180 @@ func (s *service) RecordPayment(req CreatePaymentRequest) (*PaymentRecord, error
 		Status:             status,
 		PaymentDate:        paymentDate,
 		ReceiptNumber:      receiptNumber,
-		Notes:              req.Notes,
-		CreatedAt:          time.Now(),
-		UpdatedAt:          time.Now(),
+		Notes:              notes,
+		FeeOverrideReason:  overrideReason,
+		IdempotencyKey:     idemKey,
+		CreatedBy:          actorID,
+		UpdatedBy:          actorID,
+		CreatedAt:          now,
+		UpdatedAt:          now,
 	}
 
-	if err := s.repo.CreatePayment(record); err != nil {
-		return nil, err
-	}
-
-	return record, nil
+	return s.repo.RecordPaymentTx(ctx, actor, record, autoReceipt, nil)
 }
 
-func (s *service) UpdatePayment(id string, req UpdatePaymentRequest) (*PaymentRecord, error) {
-	payment, err := s.repo.GetPaymentByID(id)
+func (s *service) UpdatePayment(ctx context.Context, actor ActorContext, id string, req UpdatePaymentRequest) (*PaymentRecord, error) {
+	payment, err := s.repo.GetPaymentByID(ctx, actor, strings.TrimSpace(id))
 	if err != nil {
 		return nil, err
 	}
-
-	if req.Amount != nil && *req.Amount > 0 {
-		payment.Amount = *req.Amount
+	if payment.IsReversed || payment.Status == string(PaymentStatusReversed) {
+		return nil, ErrAlreadyReversed
 	}
 
-	if req.Status != nil {
-		if *req.Status == "paid" {
-			payment.Status = "paid"
+	wasPaid := payment.Status == string(PaymentStatusPaid)
+	if wasPaid {
+		// Settled receipts are immutable except for harmless notes annotations; financial changes require reversal.
+		if req.Status != nil && strings.TrimSpace(strings.ToLower(*req.Status)) != string(PaymentStatusPaid) {
+			return nil, fmt.Errorf("%w: paid receipts cannot be reverted to unpaid; an ADMIN must reverse the payment with a reason", ErrConflict)
+		}
+		if req.Amount != nil {
+			reqCents, err := validateMoney(*req.Amount, false)
+			if err != nil {
+				return nil, err
+			}
+			curCents, _ := toCents(payment.Amount)
+			if reqCents != curCents {
+				return nil, fmt.Errorf("%w: paid receipt amounts cannot be modified; reverse and re-record instead", ErrConflict)
+			}
+		}
+		if req.ReceiptNumber != nil && strings.TrimSpace(*req.ReceiptNumber) != derefStr(payment.ReceiptNumber) {
+			return nil, fmt.Errorf("%w: paid receipt numbers cannot be modified", ErrConflict)
+		}
+		if req.PaymentDate != nil && strings.TrimSpace(*req.PaymentDate) != derefStr(payment.PaymentDate) {
+			return nil, fmt.Errorf("%w: paid receipt dates cannot be modified", ErrConflict)
+		}
+	}
+
+	autoReceipt := false
+	if req.Amount != nil && !wasPaid {
+		reqCents, err := validateMoney(*req.Amount, true)
+		if err != nil {
+			return nil, err
+		}
+		business, err := s.repo.GetBusinessByID(ctx, actor, payment.BusinessID)
+		if err != nil {
+			return nil, err
+		}
+		officialCents, _ := toCents(business.Price)
+		reason := nullIfEmpty(req.FeeOverrideReason)
+		if officialCents > 0 && reqCents != officialCents {
+			if actor.Role != RoleAdmin || reason == nil {
+				return nil, fmt.Errorf("%w: amount does not match assessed annual fee (LKR %.2f); overrides require ADMIN role and reason", ErrValidation, fromCents(officialCents))
+			}
+		}
+		payment.Amount = fromCents(reqCents)
+		if reason != nil {
+			payment.FeeOverrideReason = reason
+		}
+	}
+
+	if req.Status != nil && !wasPaid {
+		st := strings.TrimSpace(strings.ToLower(*req.Status))
+		if st != string(PaymentStatusPaid) && st != string(PaymentStatusUnpaid) {
+			return nil, fmt.Errorf("%w: status must be 'paid' or 'unpaid'", ErrValidation)
+		}
+		payment.Status = st
+		if st == string(PaymentStatusPaid) {
+			amtCents, _ := toCents(payment.Amount)
+			if amtCents <= 0 {
+				return nil, fmt.Errorf("%w: cannot mark a zero-amount record as paid", ErrValidation)
+			}
 			if req.PaymentDate != nil && strings.TrimSpace(*req.PaymentDate) != "" {
-				payment.PaymentDate = req.PaymentDate
+				validDate, err := validateDateString(*req.PaymentDate)
+				if err != nil {
+					return nil, err
+				}
+				payment.PaymentDate = &validDate
 			} else if payment.PaymentDate == nil {
-				today := time.Now().Format("2006-01-02")
+				today := colomboToday()
 				payment.PaymentDate = &today
 			}
-
 			if req.ReceiptNumber != nil && strings.TrimSpace(*req.ReceiptNumber) != "" {
-				payment.ReceiptNumber = req.ReceiptNumber
-			} else if payment.ReceiptNumber == nil {
-				rec, _ := s.repo.GetNextReceiptNumber(payment.FeeYear)
+				if actor.Role != RoleAdmin {
+					return nil, fmt.Errorf("%w: receipt numbers are assigned automatically by the server; leave blank", ErrValidation)
+				}
+				rec := strings.TrimSpace(*req.ReceiptNumber)
 				payment.ReceiptNumber = &rec
+			} else if payment.ReceiptNumber == nil || strings.TrimSpace(*payment.ReceiptNumber) == "" {
+				autoReceipt = true
 			}
-		} else if *req.Status == "unpaid" {
-			payment.Status = "unpaid"
-			payment.PaymentDate = nil
-			payment.ReceiptNumber = nil
 		}
 	}
 
 	if req.Notes != nil {
-		payment.Notes = req.Notes
+		notes := nullIfEmpty(req.Notes)
+		if notes != nil && len(*notes) > MaxNotesLen {
+			return nil, fmt.Errorf("%w: notes exceed max length of %d", ErrValidation, MaxNotesLen)
+		}
+		payment.Notes = notes
 	}
 
-	payment.UpdatedAt = time.Now()
-	if err := s.repo.UpdatePayment(payment); err != nil {
+	if actor.UserID > 0 {
+		uid := actor.UserID
+		payment.UpdatedBy = &uid
+	}
+	payment.UpdatedAt = time.Now().UTC()
+
+	if err := s.repo.UpdatePaymentTx(ctx, actor, payment, autoReceipt, nil); err != nil {
 		return nil, err
 	}
-
 	return payment, nil
 }
 
-func (s *service) DeletePayment(id string) error {
-	return s.repo.DeletePayment(id)
+func (s *service) ReversePayment(ctx context.Context, actor ActorContext, id, reason string) (*PaymentRecord, error) {
+	if actor.Role != RoleAdmin {
+		return nil, fmt.Errorf("%w: only administrators may reverse recorded payments", ErrForbidden)
+	}
+	id = strings.TrimSpace(id)
+	reason = strings.TrimSpace(reason)
+	if id == "" {
+		return nil, fmt.Errorf("%w: payment ID is required", ErrValidation)
+	}
+	if len(reason) < 5 || len(reason) > MaxNotesLen {
+		return nil, fmt.Errorf("%w: reversal reason must be between 5 and %d characters", ErrValidation, MaxNotesLen)
+	}
+	return s.repo.ReversePaymentTx(ctx, actor, id, reason)
 }
 
-func (s *service) GetDashboard(year int, search, status, businessType string) (*DashboardResponse, error) {
-	if year <= 0 {
-		year = 2026
-	}
-
-	availableYears, _ := s.repo.GetAvailableYears()
-
-	// Get all businesses to enrich records with full details
-	businesses, _, err := s.repo.GetBusinesses(BusinessFilterParams{Limit: 1000})
-	if err != nil {
+func (s *service) GetDashboard(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*DashboardResponse, error) {
+	if filter.Year <= 0 {
+		filter.Year = colomboYear()
+	} else if err := validateFeeYear(filter.Year); err != nil {
 		return nil, err
 	}
-	bizMap := make(map[string]Business)
-	bizRegMap := make(map[string]Business)
-	for _, b := range businesses {
-		bizMap[b.ID] = b
-		bizRegMap[b.RegistrationNumber] = b
-	}
+	filter.Page, filter.Limit = normalizePagination(filter.Page, filter.Limit, MaxPageLimit)
+	return s.repo.GetDashboard(ctx, actor, filter)
+}
 
-	// Get payments for this year
-	payments, _, err := s.repo.GetPayments(PaymentFilterParams{FeeYear: year, Limit: 1000})
-	if err != nil {
+func (s *service) GetAnnualRecords(ctx context.Context, actor ActorContext, filter DashboardFilterParams) (*AnnualRecordsResponse, error) {
+	if filter.Year <= 0 {
+		filter.Year = colomboYear()
+	} else if err := validateFeeYear(filter.Year); err != nil {
 		return nil, err
 	}
-
-	paymentBizIDs := make(map[string]bool)
-	for _, p := range payments {
-		paymentBizIDs[p.BusinessID] = true
-	}
-
-	// Ensure any business registered on or before this year that doesn't have a payment record
-	// is represented as an unpaid obligation
-	for _, b := range businesses {
-		if !paymentBizIDs[b.ID] {
-			regYear := b.CreatedAt.Year()
-			if regYear <= year {
-				payments = append(payments, PaymentRecord{
-					ID:                 fmt.Sprintf("TEMP-PAY-%s-%d", b.ID, year),
-					BusinessID:         b.ID,
-					BusinessName:       b.BusinessName,
-					RegistrationNumber: b.RegistrationNumber,
-					BusinessType:       b.BusinessType,
-					FeeYear:            year,
-					Amount:             b.Price,
-					Status:             "unpaid",
-					CreatedAt:          b.CreatedAt,
-					UpdatedAt:          b.UpdatedAt,
-				})
-			}
-		}
-	}
-
-	// Compute overall stats for this year
-	var totalExpected, totalCollected float64
-	var paidCount, unpaidCount int
-	typesSet := make(map[string]bool)
-
-	for _, p := range payments {
-		totalExpected += p.Amount
-		if p.BusinessType != "" {
-			typesSet[p.BusinessType] = true
-		}
-		if p.Status == "paid" {
-			paidCount++
-			totalCollected += p.Amount
-		} else {
-			unpaidCount++
-		}
-	}
-
-	var rate float64
-	if totalExpected > 0 {
-		rate = math.Round((totalCollected/totalExpected)*1000) / 10
-	}
-
-	stats := DashboardStats{
-		TotalBusinesses:  len(payments),
-		PaidBusinesses:   paidCount,
-		UnpaidBusinesses: unpaidCount,
-		TotalCollected:   totalCollected,
-		TotalExpected:    totalExpected,
-		CollectionRate:   rate,
-	}
-
-	// Filter records for table view
-	var filteredRecords []BusinessFeeRecord
-	q := strings.TrimSpace(strings.ToLower(search))
-
-	for _, p := range payments {
-		b := bizMap[p.BusinessID]
-		if b.ID == "" {
-			b = bizRegMap[p.RegistrationNumber]
-		}
-
-		// Apply search filter
-		if q != "" {
-			match := strings.Contains(strings.ToLower(p.BusinessName), q) ||
-				strings.Contains(strings.ToLower(p.RegistrationNumber), q) ||
-				strings.Contains(strings.ToLower(b.OwnerName), q) ||
-				strings.Contains(strings.ToLower(b.OwnerIDNumber), q) ||
-				strings.Contains(strings.ToLower(b.Address), q) ||
-				strings.Contains(strings.ToLower(b.ContactNumber), q)
-			if !match {
-				continue
-			}
-		}
-
-		// Apply status filter
-		if status != "" && status != "all" {
-			if status == "paid" && p.Status != "paid" {
-				continue
-			}
-			if status == "unpaid" && p.Status == "paid" {
-				continue
-			}
-		}
-
-		// Apply type filter
-		if businessType != "" && businessType != "all" && p.BusinessType != businessType {
-			continue
-		}
-
-		filteredRecords = append(filteredRecords, BusinessFeeRecord{
-			ID:                  p.RegistrationNumber,
-			BusinessName:        p.BusinessName,
-			OwnerName:           b.OwnerName,
-			OwnerIDNumber:       b.OwnerIDNumber,
-			BusinessType:        p.BusinessType,
-			CategorySinhalaName: b.CategorySinhalaName,
-			CategoryID:          b.CategoryID,
-			Address:             b.Address,
-			ContactNumber:       b.ContactNumber,
-			Ward:                b.Ward,
-			FeeYear:             p.FeeYear,
-			FeeAmount:           p.Amount,
-			Status:              p.Status,
-			PaymentDate:         p.PaymentDate,
-		})
-	}
-
-	var businessTypes []string
-	for t := range typesSet {
-		businessTypes = append(businessTypes, t)
-	}
-	sort.Strings(businessTypes)
-
-	return &DashboardResponse{
-		Year:           year,
-		AvailableYears: availableYears,
-		Stats:          stats,
-		Records:        filteredRecords,
-		BusinessTypes:  businessTypes,
-	}, nil
+	filter.Page, filter.Limit = normalizePagination(filter.Page, filter.Limit, MaxExportRowLimit)
+	return s.repo.GetAnnualRecords(ctx, actor, filter)
 }
 
-func (s *service) GetAnnualRecords(year int, search, status, businessType string, page, limit int) (*AnnualRecordsResponse, error) {
+func (s *service) ListCategories(ctx context.Context, actor ActorContext) ([]BusinessCategory, error) {
+	return s.repo.GetCategories(ctx, actor)
+}
+
+func (s *service) GetNextRegistrationNumber(ctx context.Context, actor ActorContext, year int) (string, error) {
 	if year <= 0 {
-		year = 2026
+		year = colomboYear()
+	} else if err := validateFeeYear(year); err != nil {
+		return "", err
 	}
-
-	availableYears, _ := s.repo.GetAvailableYears()
-	businesses, _, err := s.repo.GetBusinesses(BusinessFilterParams{Limit: 1000})
-	if err != nil {
-		return nil, err
-	}
-
-	payments, _, err := s.repo.GetPayments(PaymentFilterParams{FeeYear: year, Limit: 1000})
-	if err != nil {
-		return nil, err
-	}
-
-	paymentMap := make(map[string]PaymentRecord)
-	for _, p := range payments {
-		paymentMap[p.BusinessID] = p
-	}
-
-	var allItems []AnnualRecordItem
-	var totalExpected, totalCollected float64
-	var paidCount, unpaidCount int
-
-	for _, b := range businesses {
-		regYear := b.CreatedAt.Year()
-		p, hasPayment := paymentMap[b.ID]
-
-		// Eligible if registered on or before this year, or has explicit payment record
-		if regYear > year && !hasPayment {
-			continue
-		}
-
-		var item AnnualRecordItem
-		if hasPayment {
-			item = AnnualRecordItem{
-				BusinessID:          b.ID,
-				RegistrationNumber:  b.RegistrationNumber,
-				BusinessName:        b.BusinessName,
-				OwnerName:           b.OwnerName,
-				OwnerIDNumber:       b.OwnerIDNumber,
-				Address:             b.Address,
-				ContactNumber:       b.ContactNumber,
-				BusinessType:        b.BusinessType,
-				CategorySinhalaName: b.CategorySinhalaName,
-				FeeYear:             year,
-				Amount:              p.Amount,
-				PaymentStatus:       p.Status,
-				PaymentDate:         p.PaymentDate,
-				BusinessStatus:      b.Status,
-				ReceiptNumber:       p.ReceiptNumber,
-				Notes:               p.Notes,
-			}
-		} else {
-			item = AnnualRecordItem{
-				BusinessID:          b.ID,
-				RegistrationNumber:  b.RegistrationNumber,
-				BusinessName:        b.BusinessName,
-				OwnerName:           b.OwnerName,
-				OwnerIDNumber:       b.OwnerIDNumber,
-				Address:             b.Address,
-				ContactNumber:       b.ContactNumber,
-				BusinessType:        b.BusinessType,
-				CategorySinhalaName: b.CategorySinhalaName,
-				FeeYear:             year,
-				Amount:              b.Price,
-				PaymentStatus:       "unpaid",
-				PaymentDate:         nil,
-				BusinessStatus:      b.Status,
-				ReceiptNumber:       nil,
-				Notes:               nil,
-			}
-		}
-
-		totalExpected += item.Amount
-		if item.PaymentStatus == "paid" {
-			paidCount++
-			totalCollected += item.Amount
-		} else {
-			unpaidCount++
-		}
-
-		allItems = append(allItems, item)
-	}
-
-	var rate float64
-	if totalExpected > 0 {
-		rate = math.Round((totalCollected/totalExpected)*1000) / 10
-	}
-
-	stats := DashboardStats{
-		TotalBusinesses:  len(allItems),
-		PaidBusinesses:   paidCount,
-		UnpaidBusinesses: unpaidCount,
-		TotalCollected:   totalCollected,
-		TotalExpected:    totalExpected,
-		CollectionRate:   rate,
-	}
-
-	// Filter
-	q := strings.TrimSpace(strings.ToLower(search))
-	var filtered []AnnualRecordItem
-
-	for _, item := range allItems {
-		if q != "" {
-			match := strings.Contains(strings.ToLower(item.BusinessName), q) ||
-				strings.Contains(strings.ToLower(item.RegistrationNumber), q) ||
-				strings.Contains(strings.ToLower(item.OwnerName), q) ||
-				strings.Contains(strings.ToLower(item.Address), q)
-			if !match {
-				continue
-			}
-		}
-
-		if status != "" && status != "all" && item.PaymentStatus != status {
-			continue
-		}
-
-		if businessType != "" && businessType != "all" && item.BusinessType != businessType {
-			continue
-		}
-
-		filtered = append(filtered, item)
-	}
-
-	total := len(filtered)
-
-	if limit > 0 {
-		start := (page - 1) * limit
-		if start < 0 {
-			start = 0
-		}
-		if start >= total {
-			filtered = []AnnualRecordItem{}
-		} else {
-			end := start + limit
-			if end > total {
-				end = total
-			}
-			filtered = filtered[start:end]
-		}
-	}
-
-	return &AnnualRecordsResponse{
-		Year:           year,
-		AvailableYears: availableYears,
-		Stats:          stats,
-		Records:        filtered,
-		Total:          total,
-	}, nil
+	return s.repo.PeekNextRegistrationNumber(ctx, actor, year)
 }
 
-func (s *service) ListCategories() []BusinessCategory {
-	return GazettedBusinessCategories
-}
-
-func (s *service) GetNextRegistrationNumber(year int) (string, error) {
+func (s *service) GetNextReceiptNumber(ctx context.Context, actor ActorContext, year int) (string, error) {
 	if year <= 0 {
-		year = time.Now().Year()
+		year = colomboYear()
+	} else if err := validateFeeYear(year); err != nil {
+		return "", err
 	}
-	return s.repo.GetNextRegistrationNumber(year)
-}
-
-func (s *service) GetNextReceiptNumber(year int) (string, error) {
-	if year <= 0 {
-		year = time.Now().Year()
-	}
-	return s.repo.GetNextReceiptNumber(year)
+	return s.repo.PeekNextReceiptNumber(ctx, actor, year)
 }
