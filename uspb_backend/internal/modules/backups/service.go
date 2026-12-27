@@ -1127,6 +1127,8 @@ func (s *Service) RestoreBackup(ctx context.Context, id uuid.UUID, actorID int, 
 			migErr = errors.New("no database connection available to apply forward migrations")
 		}
 		if migErr != nil {
+			// Best-effort reconcile so the PRE_RESTORE safety snapshot remains visible in /admin/backups.
+			_ = s.reconcileSidecarsLocked(ctx)
 			return nil, "", fmt.Errorf("forward migration after restore failed (pre-restore backup %s is intact): %w", preRestoreRec.Filename, migErr)
 		}
 	}
