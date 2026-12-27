@@ -1339,7 +1339,18 @@ func (s *Service) GetSystemHealth(ctx context.Context) (*SystemHealthReport, err
 	if dir := strings.TrimSpace(s.cfg.BackupLocalDir); dir != "" {
 		usage, err := GetDiskUsage(dir)
 		if errors.Is(err, os.ErrNotExist) {
-			usage, err = GetDiskUsage(filepath.Dir(dir))
+			probe := filepath.Clean(dir)
+			for {
+				parent := filepath.Dir(probe)
+				if parent == probe {
+					break
+				}
+				probe = parent
+				if _, statErr := os.Stat(probe); statErr == nil {
+					usage, err = GetDiskUsage(probe)
+					break
+				}
+			}
 		}
 		if err == nil {
 			report.DiskTotalBytes = usage.TotalBytes

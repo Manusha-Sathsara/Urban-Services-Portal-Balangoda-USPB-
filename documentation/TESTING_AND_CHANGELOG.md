@@ -3,9 +3,14 @@
 ## 1. Automated Verification Status
 
 ### Backend (`uspb_backend`)
-- `go test -race ./internal/config/... ./internal/middleware/... ./internal/modules/garbagefee/... ./internal/modules/schoolrewards/... ./internal/modules/backups/...` — **PASS** (1 PostgreSQL advisory-lock test skipped when `TEST_DATABASE_URL` is unset; live PostgreSQL 18 verification pending Task 11).
+- `go test -race ./internal/config/... ./internal/middleware/... ./internal/modules/garbagefee/... ./internal/modules/schoolrewards/... ./internal/modules/backups/...` — **PASS** (including live PostgreSQL 18.3 `TestPostgresRepository_TryAdvisoryLock` with `TEST_DATABASE_URL`).
 - `go test ./...`, `go vet ./...`, `go build ./...` — **PASS**
   - *(Note: pre-existing `TestHandler_LoginMeLogoutFlow` in `internal/modules/auth/handler_test.go` can hit Fiber's 1000 ms default timeout under `-race` bcrypt cost 12 on Windows; passes cleanly under `go test ./...`.)*
+- **Live PostgreSQL 18.3 & Browser Checks (Dec 27–28, 2026):**
+  - Applied `000002_garbage_fee_schema.up.sql` and `000011_backups_system.up.sql` cleanly as `uspb_app`.
+  - Confirmed RLS behavior live: `uspb_app` without RLS sees `0` rows; with `ADMIN` context sees `4` users / `56` audit logs / `1` backup setting; `pg_dump` as `uspb_app` fails with `ERROR: query would be affected by row-level security policy for table "audit_logs"` (proving `uspb_backup` is required).
+  - Verified `--run-backup` fails fast in `<1s` with exit code `1` (no interactive stdin hang after adding `-w` / `--no-password`).
+  - Browser check at `http://localhost:3000` (`uc_admin`): verified `AdminHealthBanner`, `/admin/backups` KPI cards, `Schedule & Safety Settings` persistence across reload (`14 -> 15 -> 14`), 7-item `System Health` panel, and `/admin/audit-logs` `BACKUP_*` filters + `BACKUP_SETTINGS_UPDATED` entries. Full live backup/restore round-trip awaits superuser execution of `setup_backup_role.sql`.
 - **Covered Suites:**
   - `config`: Fail-fast validation, `BACKUP_ENCRYPTION_KEY` hex/fingerprint & secret-reuse checks, off-site/SMTP flags.
   - `middleware`: JWT signature validation, RBAC role guards, and Double-Submit CSRF checks.

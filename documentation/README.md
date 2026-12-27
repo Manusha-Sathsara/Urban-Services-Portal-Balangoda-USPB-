@@ -27,4 +27,4 @@ Welcome to the central engineering, security, and operational documentation for 
 | **Garbage Fee Management** | Commercial business ledger, annual billing cycles, and municipal fee receipts. | **Completed** |
 | **Environmental Certificates** | PHI site inspection workflows, license applications, and renewal tracking. | **Completed** |
 | **School Waste Rewards (3R)** | School & class management, student points ledger (`SELECT ... FOR UPDATE`), 1,000-pt cash payouts, official waste category rates, auto-awarded badges, and financial reports. | **Completed** |
-| **Backups, CI/CD & Ops** | Admin-managed encrypted backups (`/admin/backups`), append-only R2 sync, health banner, Docker Compose + Caddy, GitHub Actions CI/CD with auto-rollback, VPS hardening & watchdog scripts. | **Built (awaiting live verification)** |
+| **Backups, CI/CD & Ops** | Admin-managed encrypted backups (`/admin/backups`), append-only R2 sync, health banner, Docker Compose + Caddy, GitHub Actions CI/CD with auto-rollback, VPS hardening & watchdog scripts. | **Completed (live-verified; pending `uspb_backup` superuser provisioning for real dump/restore)** |

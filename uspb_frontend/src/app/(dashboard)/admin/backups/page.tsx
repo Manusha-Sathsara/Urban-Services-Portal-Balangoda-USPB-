@@ -543,7 +543,7 @@ export default function AdminBackupsPage() {
             disabled={loading || busyAction !== null}
             onClick={() => void handleRunCleanup()}
             title="Automatic Daily Cleanup — removes older local copies while keeping your safety floor"
-            className="inline-flex items-center gap-2 rounded-lg border border-[#dcc6c4] bg-white px-4 py-2.5 text-sm font-semibold text-[#5a0000] hover:bg-[#f0e0df] disabled:opacity-60"
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#dcc6c4] bg-white px-3.5 py-2 text-sm font-semibold text-[#5a0000] hover:bg-[#f0e0df] disabled:opacity-60"
           >
             <Sparkles className="h-4 w-4" strokeWidth={1.8} />
             <span>{busyAction === "cleanup" ? "Cleaning Up..." : "Run Cleanup"}</span>
@@ -569,7 +569,7 @@ export default function AdminBackupsPage() {
             type="button"
             disabled={loading || busyAction !== null}
             onClick={() => setShowUploadModal(true)}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#dcc6c4] bg-white px-4 py-2.5 text-sm font-semibold text-[#5a0000] hover:bg-[#f0e0df] disabled:opacity-60"
+            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-[#dcc6c4] bg-white px-3.5 py-2 text-sm font-semibold text-[#5a0000] hover:bg-[#f0e0df] disabled:opacity-60"
           >
             <Upload className="h-4 w-4" strokeWidth={1.8} />
             <span>Upload Backup File</span>
@@ -864,7 +864,9 @@ export default function AdminBackupsPage() {
                           {rec.enc_size_bytes > 0 ? formatBytes(rec.enc_size_bytes) : "—"}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap text-[#5a413d]">
-                          {rec.local_present
+                          {rec.status === "RUNNING"
+                            ? "Saving..."
+                            : rec.local_present
                             ? rec.offsite_status === "SYNCED"
                               ? "Server + Online"
                               : "Server only"

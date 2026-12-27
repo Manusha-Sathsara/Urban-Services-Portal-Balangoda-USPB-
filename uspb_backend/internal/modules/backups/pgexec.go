@@ -87,6 +87,7 @@ func (r *ExecPGRunner) Dump(ctx context.Context, outFile string) error {
 		return errors.New("dump output file path must not be empty")
 	}
 	args := []string{
+		"-w",
 		"-h", r.host,
 		"-p", r.port,
 		"-U", r.backupUser,
@@ -98,6 +99,7 @@ func (r *ExecPGRunner) Dump(ctx context.Context, outFile string) error {
 	}
 
 	cmd := exec.CommandContext(ctx, r.pgDumpBin, args...)
+	cmd.Stdin = nil
 	cmd.Env = buildPGEnv(r.backupPassword, r.sslMode)
 	stderr := newBoundedBuffer(maxPGStderrBytes)
 	cmd.Stderr = stderr
@@ -132,6 +134,7 @@ func (r *ExecPGRunner) Restore(ctx context.Context, archiveFile string) error {
 		return errors.New("archive file path must not be empty")
 	}
 	args := []string{
+		"-w",
 		"-h", r.host,
 		"-p", r.port,
 		"-U", r.restoreUser,
@@ -145,6 +148,7 @@ func (r *ExecPGRunner) Restore(ctx context.Context, archiveFile string) error {
 	}
 
 	cmd := exec.CommandContext(ctx, r.pgRestoreBin, args...)
+	cmd.Stdin = nil
 	cmd.Env = buildPGEnv(r.restorePassword, r.sslMode)
 	stderr := newBoundedBuffer(maxPGStderrBytes)
 	cmd.Stderr = stderr

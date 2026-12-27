@@ -117,12 +117,12 @@ Use this procedure if the main VPS is completely destroyed. You need:
 1. Provision a fresh Ubuntu 24.04 LTS VPS and run `deploy/scripts/setup_vps.sh` (see [Deployment & Hosting Guide](./DEPLOYMENT_AND_HOSTING_GUIDE.md)).
 2. Create `/opt/uspb/.env.prod` from `deploy/.env.prod.example` using the **same `BACKUP_ENCRYPTION_KEY`** from your offline safe.
 3. Start PostgreSQL, run `bootstrap_db.sql` (sets up `uspb_app` and `uspb_backup` with strong passwords), and run `deploy/scripts/deploy.sh <tag>` to start the fresh portal and apply migrations `000001`–`000011`.
-4. Bootstrap an initial Admin account inside the backend container:
+4. Create the initial Admin account from a developer machine or build checkout (pointing `.env` at the fresh DB):
    ```bash
-   docker compose --env-file .env.prod -f docker-compose.prod.yml exec backend \
-     sh -c 'ADMIN_USERNAME="uc_admin" ADMIN_PASSWORD="<temp-strong-pass>" /app/uspb-server --help' # Or run seed_admin from source / Option B below
+   cd uspb_backend
+   ADMIN_USERNAME="uc_admin" ADMIN_PASSWORD="<temp-strong-pass>" go run ./cmd/seed_admin
    ```
-   *(If you do not want to create a temporary admin first, use Option B directly.)*
+   *(Alternatively, skip this step and use Option B below to restore your existing Admin accounts directly.)*
 5. Sign in to `/admin/backups`, click **Upload Backup File**, upload your `.uspb.enc`, then click **Restore From This Backup** (confirm with password + `RESTORE`).
 
 ### Option B — Direct CLI Restore (Fastest for Full Recovery)

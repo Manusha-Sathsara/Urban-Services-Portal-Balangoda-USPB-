@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { AlertTriangle, ArrowRight, ShieldAlert } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import backupService from "@/services/backupService";
@@ -16,6 +17,7 @@ function filterActionableWarnings(list?: HealthWarning[] | null): HealthWarning[
 }
 
 export function AdminHealthBanner() {
+  const pathname = usePathname();
   const { user } = useAuth();
   const [warnings, setWarnings] = useState<HealthWarning[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -52,7 +54,7 @@ export function AdminHealthBanner() {
     };
   }, [user?.role, refreshTick]);
 
-  if (user?.role !== "ADMIN" || warnings.length === 0) {
+  if (user?.role !== "ADMIN" || warnings.length === 0 || pathname === "/admin/backups") {
     return null;
   }
 
