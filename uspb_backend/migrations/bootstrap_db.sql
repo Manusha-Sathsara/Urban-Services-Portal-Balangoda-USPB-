@@ -1,7 +1,8 @@
 -- bootstrap_db.sql
 -- Run once as PostgreSQL superuser (e.g. postgres) to provision an isolated
 -- database and a least-privilege application role (NOSUPERUSER, NOBYPASSRLS).
--- Replace 'CHANGE_ME_STRONG_PASSWORD' before running, or pass via psql -v app_pw=...
+-- Replace 'CHANGE_ME_STRONG_PASSWORD' and 'CHANGE_ME_STRONG_BACKUP_PASSWORD'
+-- before running, or pass via psql / update immediately with ALTER ROLE.
 
 \set ON_ERROR_STOP on
 
@@ -10,6 +11,10 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'uspb_app') THEN
         CREATE ROLE uspb_app WITH LOGIN PASSWORD 'CHANGE_ME_STRONG_PASSWORD'
             NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'uspb_backup') THEN
+        CREATE ROLE uspb_backup WITH LOGIN PASSWORD 'CHANGE_ME_STRONG_BACKUP_PASSWORD'
+            NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION BYPASSRLS;
     END IF;
 END
 $$;
@@ -23,3 +28,10 @@ REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA public TO uspb_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO uspb_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO uspb_app;
+
+GRANT CONNECT ON DATABASE uspb_auth_db TO uspb_backup;
+GRANT USAGE ON SCHEMA public TO uspb_backup;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO uspb_backup;
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO uspb_backup;
+ALTER DEFAULT PRIVILEGES FOR ROLE uspb_app IN SCHEMA public GRANT SELECT ON TABLES TO uspb_backup;
+ALTER DEFAULT PRIVILEGES FOR ROLE uspb_app IN SCHEMA public GRANT SELECT ON SEQUENCES TO uspb_backup;

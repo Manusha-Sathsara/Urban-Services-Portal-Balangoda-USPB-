@@ -254,6 +254,12 @@ export const ADMIN_SERVICE_CONFIG: ServiceConfig = {
       group: "System & Access",
     },
     {
+      name: "Backups & Health",
+      href: "/admin/backups",
+      icon: "DatabaseBackup",
+      group: "System & Access",
+    },
+    {
       name: "Settings & Security",
       href: "/admin/settings",
       icon: "Settings",

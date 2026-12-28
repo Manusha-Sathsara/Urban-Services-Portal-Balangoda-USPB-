@@ -14,16 +14,17 @@ The **Health Division Information Management System (USPB)** is a full-stack mun
    - Commercial business registry, annual billing cycles, and municipal fee payment receipts.
 4. **Environmental Certificates (`/environmental`)**
    - Public Health Inspector (PHI) site inspection tracking, certificate issuance, and renewals.
-5. **School Waste Rewards — 3R Sampath Kendraya (`/schools`, `/schools/teacher`)**
-   - School and class management (`school_classes`), official waste category rates (`/categories`), atomic points ledger (`SELECT ... FOR UPDATE`), 1,000-point = Rs. 1,000 individual student cash redemptions, automatic milestone badge awards (`/badges`), and financial reports (`/financial-reports`).
+6. **Encrypted Backups & System Health (`/admin/backups`)**
+   - Automated daily AES-256-GCM encrypted PostgreSQL backups (`uspb_backup` read-only `BYPASSRLS` role), chunked verification, append-only Cloudflare R2 off-site sync, smart GFS retention with safety floor, guarded in-UI restore with mandatory `PRE_RESTORE` snapshot, SMTP/webhook alerts, and Admin health banner.
 
 ---
 
 ## Technology Stack
 
-- **Frontend:** Next.js 16.4.6 (App Router + Turbopack), React 19, TypeScript, Tailwind CSS v4
-- **Backend:** Go 1.24, Fiber v2, `lib/pq`
-- **Database:** PostgreSQL 16 (16 tables across migrations `000001`–`000009` with RLS)
+- **Frontend:** Next.js 16.4.6 (App Router, Turbopack, `output: "standalone"`), React 19, TypeScript, Tailwind CSS v4
+- **Backend:** Go 1.27, Fiber v2, `sqlx` + `pgx/v5`, `robfig/cron/v3`, pure-stdlib AES-256-GCM / SigV4 / SMTP
+- **Database:** PostgreSQL 18 with `FORCE ROW LEVEL SECURITY` across migrations `000001`–`000011` (`uspb_app` runtime role + read-only `BYPASSRLS` `uspb_backup` role)
+- **Deployment & Ops:** Docker Compose, Caddy 2 (auto HTTPS), GitHub Actions CI/CD (auto-rollback), Cloudflare Free + append-only R2 Free, lightweight host watchdog
 
 ---
 
@@ -31,11 +32,15 @@ The **Health Division Information Management System (USPB)** is a full-stack mun
 
 ```text
 Urban Services Portal Balangoda (USPB)/
-├── documentation/                # Architecture, ERD, School Rewards, Testing & Changelog
+├── .github/workflows/            # CI checks (ci.yml) & GHCR auto-rollback deploy (deploy.yml)
+├── deploy/                       # Caddyfile, .env.prod.example, deploy/migrate/VPS/watchdog scripts
+├── docker-compose.prod.yml       # Production stack (postgres 18, backend, frontend, caddy, optional beszel)
+├── documentation/                # Architecture, ERD, School Rewards, Backup/Hosting/Runbook, Changelog
 ├── uspb_backend/
-│   ├── cmd/server/main.go        # API entrypoint (default port :4000)
-│   ├── internal/                 # config, middleware, jobs, auth, garbagefee, envcert, schoolrewards
-│   ├── migrations/               # SQL migrations 000001–000009 + bootstrap_db.sql
+│   ├── cmd/server/main.go        # API entrypoint + --run-backup CLI mode
+│   ├── internal/                 # config, middleware, jobs, auth, garbagefee, envcert, schoolrewards, backups
+│   ├── migrations/               # SQL migrations 000001–000011 + bootstrap_db.sql
+│   ├── scripts/                  # setup_backup_role.sql (read-only BYPASSRLS backup role)
 │   └── .env.example              # Environment variable template (never commit real secrets)
 └── uspb_frontend/
     ├── src/app/                  # Next.js App Router pages (public, auth, dashboard, 404)
@@ -90,4 +95,7 @@ See the **[documentation/](./documentation/README.md)** folder for detailed guid
 - [Architecture & Security](./documentation/ARCHITECTURE_AND_SECURITY.md)
 - [Database ERD](./documentation/DATABASE_ERD.md)
 - [3R School Waste Rewards System](./documentation/SCHOOL_REWARDS_SYSTEM.md)
+- [Backup & Recovery Guide](./documentation/BACKUP_AND_RECOVERY_GUIDE.md)
+- [Deployment & Hosting Guide](./documentation/DEPLOYMENT_AND_HOSTING_GUIDE.md)
+- [Developer & Maintenance Runbook](./documentation/DEVELOPER_AND_MAINTENANCE_RUNBOOK.md)
 - [Testing Summary, ADRs & Changelog](./documentation/TESTING_AND_CHANGELOG.md)
