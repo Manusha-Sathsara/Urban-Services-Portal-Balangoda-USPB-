@@ -29,7 +29,6 @@ export interface EnvironmentalCertificate {
 export default function PrintEngine() {
   const [certs, setCerts] = useState<EnvironmentalCertificate[]>([]);
   const [showRef, setShowRef] = useState(true);
-  const [showGrid, setShowGrid] = useState(false);
   const [showConditions, setShowConditions] = useState(false);
 
   useEffect(() => {
@@ -92,12 +91,7 @@ export default function PrintEngine() {
           >
             {showRef ? 'Hide Scan Guide' : 'Show Scan Guide'}
           </button>
-          <button
-            onClick={() => setShowGrid((v) => !v)}
-            className="rounded border border-gray-400 px-3 py-2 text-sm font-medium text-gray-700"
-          >
-            {showGrid ? 'Hide Grid' : 'Show 10mm Grid'}
-          </button>
+          
           <button
             onClick={() => setShowConditions((v) => !v)}
             className="rounded border border-gray-400 px-3 py-2 text-sm font-medium text-gray-700"
@@ -139,17 +133,6 @@ export default function PrintEngine() {
                   src="/images/gazette-ref.jpg"
                   alt="Scanned Gazette Reference"
                   className="pointer-events-none absolute inset-0 h-full w-full object-fill opacity-30 print:hidden"
-                />
-              )}
-
-              {showGrid && (
-                <div
-                  className="pointer-events-none absolute inset-0 opacity-30 print:hidden"
-                  style={{
-                    backgroundImage:
-                      'linear-gradient(to right, rgba(128,0,0,0.3) 1px, transparent 1px), linear-gradient(to bottom, rgba(128,0,0,0.3) 1px, transparent 1px)',
-                    backgroundSize: '10mm 10mm',
-                  }}
                 />
               )}
               
