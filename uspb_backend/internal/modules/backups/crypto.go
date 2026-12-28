@@ -31,8 +31,8 @@ const (
 	nonceSize         = 12
 	gcmTagSize        = 16
 	headerSize        = len(FileMagic) + 1 + 4 + keyFingerprintLen + noncePrefixLen // 33 bytes
-	frameHeaderSize   = 1 + 4                                                        // isFinal(1) + cipherLen(4)
-	aadSize           = headerSize + 4 + 1                                           // header(33) + chunkIndex(4) + isFinal(1)
+	frameHeaderSize   = 1 + 4                                                       // isFinal(1) + cipherLen(4)
+	aadSize           = headerSize + 4 + 1                                          // header(33) + chunkIndex(4) + isFinal(1)
 )
 
 // KeyFingerprint returns the 12-character lowercase hex SHA-256 prefix of key.

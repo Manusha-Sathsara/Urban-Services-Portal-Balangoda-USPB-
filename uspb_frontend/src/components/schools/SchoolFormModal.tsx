@@ -31,21 +31,24 @@ export function SchoolFormModal({
   const [serverError, setServerError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (schoolToEdit) {
-      setSchoolName(schoolToEdit.school_name || "");
-      setSchoolCode(schoolToEdit.school_code || "");
-      setAddress(schoolToEdit.address || "");
-      setContactNumber(schoolToEdit.contact_number || "");
-      setStatus(schoolToEdit.status || "active");
-    } else {
-      setSchoolName("");
-      setSchoolCode("");
-      setAddress("");
-      setContactNumber("");
-      setStatus("active");
-    }
-    setErrors({});
-    setServerError(null);
+    const id = window.setTimeout(() => {
+      if (schoolToEdit) {
+        setSchoolName(schoolToEdit.school_name || "");
+        setSchoolCode(schoolToEdit.school_code || "");
+        setAddress(schoolToEdit.address || "");
+        setContactNumber(schoolToEdit.contact_number || "");
+        setStatus(schoolToEdit.status || "active");
+      } else {
+        setSchoolName("");
+        setSchoolCode("");
+        setAddress("");
+        setContactNumber("");
+        setStatus("active");
+      }
+      setErrors({});
+      setServerError(null);
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [schoolToEdit, isOpen]);
 
   if (!isOpen) return null;

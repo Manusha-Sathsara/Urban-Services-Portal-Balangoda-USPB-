@@ -47,9 +47,12 @@ export function TakeBackModal({
 
   useEffect(() => {
     if (target) {
-      setHardDelete(false);
-      setReason("Administrative fault correction — bestowed erroneously");
-      setValidationError(null);
+      const id = window.setTimeout(() => {
+        setHardDelete(false);
+        setReason("Administrative fault correction — bestowed erroneously");
+        setValidationError(null);
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [target]);
 

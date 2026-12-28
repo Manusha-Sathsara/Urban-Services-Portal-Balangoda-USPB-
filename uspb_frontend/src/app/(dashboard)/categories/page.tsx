@@ -103,7 +103,10 @@ export default function WasteCategoriesPage() {
   }, [search, statusFilter, currentPage]);
 
   useEffect(() => {
-    fetchCategories();
+    const id = window.setTimeout(() => {
+      void fetchCategories();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [fetchCategories]);
 
   // Fetch KPI statistics across all categories
@@ -117,7 +120,10 @@ export default function WasteCategoriesPage() {
   }, []);
 
   useEffect(() => {
-    fetchStats();
+    const id = window.setTimeout(() => {
+      void fetchStats();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [fetchStats]);
 
   // Handlers for category operations

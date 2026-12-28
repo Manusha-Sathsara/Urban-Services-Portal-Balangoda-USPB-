@@ -194,4 +194,3 @@ func TestLoad_BackupKeyRejectsSecretReuse(t *testing.T) {
 		})
 	}
 }
-

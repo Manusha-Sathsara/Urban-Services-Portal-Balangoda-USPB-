@@ -261,11 +261,11 @@ func (m *memoryAuthRepo) WriteAuditLog(_ context.Context, actorID *int, _ string
 
 func testConfig() *config.Config {
 	return &config.Config{
-		JWTSecret:         strings.Repeat("k", 32),
-		AccessTokenTTL:    15 * time.Minute,
-		RefreshTokenTTL:   7 * 24 * time.Hour,
-		LockoutThreshold:  3,
-		LockoutDuration:   10 * time.Minute,
+		JWTSecret:        strings.Repeat("k", 32),
+		AccessTokenTTL:   15 * time.Minute,
+		RefreshTokenTTL:  7 * 24 * time.Hour,
+		LockoutThreshold: 3,
+		LockoutDuration:  10 * time.Minute,
 	}
 }
 
