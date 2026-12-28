@@ -28,7 +28,6 @@ export interface EnvironmentalCertificate {
 
 export default function PrintEngine() {
   const [certs, setCerts] = useState<EnvironmentalCertificate[]>([]);
-  const [showRef, setShowRef] = useState(true);
   const [showConditions, setShowConditions] = useState(false);
 
   useEffect(() => {
@@ -85,12 +84,6 @@ export default function PrintEngine() {
         </div>
         {/* Replace just the Print button with this wrapper */}
         <div className="flex items-center gap-3">
-          <button
-            onClick={() => setShowRef((v) => !v)}
-            className="rounded border border-[#800000] px-3 py-2 text-sm font-medium text-[#800000]"
-          >
-            {showRef ? 'Hide Scan Guide' : 'Show Scan Guide'}
-          </button>
           
           <button
             onClick={() => setShowConditions((v) => !v)}
@@ -128,13 +121,6 @@ export default function PrintEngine() {
                 }
               `}</style>
 
-              {showRef && (
-                <img
-                  src="/images/gazette-ref.jpg"
-                  alt="Scanned Gazette Reference"
-                  className="pointer-events-none absolute inset-0 h-full w-full object-fill opacity-30 print:hidden"
-                />
-              )}
               
               {/* X/Y Calibration using absolute positioning */}
               {/* Certificate ID / Reg No (after "No. CEA D") */}
