@@ -28,7 +28,6 @@ export interface EnvironmentalCertificate {
 
 export default function PrintEngine() {
   const [certs, setCerts] = useState<EnvironmentalCertificate[]>([]);
-  const [showConditions, setShowConditions] = useState(false);
 
   useEffect(() => {
     // Fetch only the APPROVED certificates from your Go backend
@@ -85,12 +84,6 @@ export default function PrintEngine() {
         {/* Replace just the Print button with this wrapper */}
         <div className="flex items-center gap-3">
           
-          <button
-            onClick={() => setShowConditions((v) => !v)}
-            className="rounded border border-gray-400 px-3 py-2 text-sm font-medium text-gray-700"
-          >
-            {showConditions ? 'Hide Conditions' : 'Show Conditions'}
-          </button>
           <button
             onClick={() => window.print()}
             className="rounded bg-[#800000] px-6 py-2 font-bold text-white shadow hover:bg-[#5a0000]"
@@ -165,10 +158,7 @@ export default function PrintEngine() {
               </div>
 
               {/* Print-only Gazette Conditions (if not pre-printed on stationery) */}
-              <div
-                style={{ display: showConditions ? 'block' : undefined }}
-                className={`${showConditions ? '' : 'hidden '}print:!block absolute left-[18mm] top-[184mm] w-[175mm] font-serif text-[11px] leading-[1.35] text-black`}
-              >
+              <div className="absolute left-[18mm] top-[184mm] w-[175mm] font-serif text-[11px] leading-[1.35] text-black">
                 <div className="flex gap-2">
                   <span>01.</span>
                   <div>
