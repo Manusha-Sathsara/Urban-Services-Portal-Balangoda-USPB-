@@ -41,6 +41,7 @@ export default function AdminStaffPage() {
   const [editPhone, setEditPhone] = useState("");
   const [editRole, setEditRole] = useState<UserRole>("FEE_OFFICER");
   const [editSchoolId, setEditSchoolId] = useState("");
+  const [nowMs, setNowMs] = useState(0);
 
   const loadData = useCallback(async () => {
     try {
@@ -50,6 +51,7 @@ export default function AdminStaffPage() {
       ]);
       setUsers(usersRes.data.data || []);
       setSchools(schoolsRes.data.data || []);
+      setNowMs(Date.now());
     } catch {
       setFeedback({ type: "err", text: "Failed to load staff directory." });
     } finally {
@@ -556,7 +558,7 @@ export default function AdminStaffPage() {
                 filteredUsers.map((u) => {
                   const teacherSchool = schoolBadgeForTeacher(u);
                   const isLocked = Boolean(
-                    u.locked_until && new Date(u.locked_until).getTime() > Date.now()
+                    u.locked_until && new Date(u.locked_until).getTime() > nowMs
                   );
                   return (
                     <tr key={u.id} className="hover:bg-[#fcf8f7]">

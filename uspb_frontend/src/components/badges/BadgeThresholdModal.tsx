@@ -26,10 +26,13 @@ export function BadgeThresholdModal({
 
   useEffect(() => {
     if (badge) {
-      setThreshold(badge.milestone_threshold.toString());
-      setMetric(badge.eligibility_metric);
-      setReason("");
-      setError(null);
+      const id = window.setTimeout(() => {
+        setThreshold(badge.milestone_threshold.toString());
+        setMetric(badge.eligibility_metric);
+        setReason("");
+        setError(null);
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [badge, isOpen]);
 
