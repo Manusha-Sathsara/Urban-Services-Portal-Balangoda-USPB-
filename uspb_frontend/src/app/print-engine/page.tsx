@@ -160,12 +160,12 @@ export default function PrintEngine() {
               </div>
 
               {/* Blank 1a: District (before "දිස්ත්‍රික්කයේ") */}
-              <div className="absolute left-[22mm] top-[68mm] font-serif text-sm text-black">
+              <div className="absolute left-[30mm] top-[68mm] font-serif text-sm text-black">
                 Ratnapura
               </div>
 
               {/* Blank 1b: Local Authority / Council (between "දිස්ත්‍රික්කයේ" and "ප්‍රාදේශීය සභා / නගර සභා") */}
-              <div className="absolute left-[88mm] top-[68mm] font-serif text-sm text-black">
+              <div className="absolute left-[90mm] top-[68mm] font-serif text-sm text-black">
                 Balangoda
               </div>
 
@@ -175,7 +175,7 @@ export default function PrintEngine() {
               </div>
 
               {/* Blank 3: Business Name (Owner Name) */}
-              <div className="absolute left-[46mm] top-[82mm] font-serif text-sm font-bold text-black">
+              <div className="absolute left-[40mm] top-[81mm] font-serif text-sm font-bold text-black">
                 {cert.business_name || "BUSINESS NAME NOT SET"}
                 {cert.owner_name ? ` (${cert.owner_name})` : ""}
               </div>
@@ -186,7 +186,7 @@ export default function PrintEngine() {
               </div>
 
               {/* Validity Start Date (on "බලපත්‍රය" line) */}
-              <div className="absolute left-[129mm] top-[141mm] font-serif text-sm text-black">
+              <div className="absolute left-[129mm] top-[142mm] font-serif text-sm text-black">
                 {validity.start}
               </div>
 
@@ -196,7 +196,10 @@ export default function PrintEngine() {
               </div>
 
               {/* Print-only Gazette Conditions (if not pre-printed on stationery) */}
-              <div className={`${showConditions ? 'block' : 'hidden'} print:block absolute left-[18mm] top-[198mm] w-[175mm] font-serif text-[10px] leading-snug text-black`}>
+              <div
+                style={{ display: showConditions ? 'block' : undefined }}
+                className={`${showConditions ? '' : 'hidden '}print:!block absolute left-[18mm] top-[184mm] w-[175mm] font-serif text-[11px] leading-[1.35] text-black`}
+              >
                 <div className="flex gap-2">
                   <span>01.</span>
                   <div>
