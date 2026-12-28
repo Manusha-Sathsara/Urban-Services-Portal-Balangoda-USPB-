@@ -154,26 +154,25 @@ export function RegisterBusinessModal({
       const cleanNic = ownerIdNumber.trim();
       const isOldNic = /^[0-9]{9}[vVxX]$/.test(cleanNic);
       const isNewNic = /^[0-9]{12}$/.test(cleanNic);
-      if (!isOldNic && !isNewNic && cleanNic.length < 9) {
-        errs.ownerIdNumber = "Enter a valid Sri Lankan NIC (e.g. 851234567V or 198512345678).";
+      if (!isOldNic && !isNewNic) {
+        errs.ownerIdNumber = "Enter a valid Sri Lankan NIC (9 digits + V/X, or 12 digits).";
       }
     }
 
     if (!contactNumber.trim()) {
       errs.contactNumber = "Contact number is required.";
     } else {
-      const cleanPhone = contactNumber.replace(/[\s-]/g, "");
-      const isSriLankanPhone = /^(\+94|0)[0-9]{9}$/.test(cleanPhone);
-      if (!isSriLankanPhone) {
-        errs.contactNumber = "Enter a valid 10-digit Sri Lankan phone number (e.g. 0712345678).";
+      const cleanPhone = contactNumber.replace(/[\s\-()]/g, "");
+      const isPhone = /^\+?[0-9]{9,15}$/.test(cleanPhone);
+      if (!isPhone) {
+        errs.contactNumber = "Enter a valid Sri Lankan phone number (9–15 digits, e.g. 0712345678).";
       }
     }
 
     if (selectedCategory && selectedCategory.price === null) {
       if (customPrice.trim() !== "") {
-        const val = parseFloat(customPrice);
-        if (isNaN(val) || val < 0) {
-          errs.price = "Please enter a valid price amount.";
+        if (!/^\d+(\.\d{1,2})?$/.test(customPrice.trim())) {
+          errs.price = "Enter a valid amount with up to 2 decimal places.";
         }
       }
     }
@@ -197,7 +196,7 @@ export function RegisterBusinessModal({
       selectedCategory.price !== null
         ? selectedCategory.price
         : customPrice.trim() !== ""
-        ? parseFloat(customPrice) || 0
+        ? Number(customPrice.trim())
         : 0;
 
     setSubmitting(true);

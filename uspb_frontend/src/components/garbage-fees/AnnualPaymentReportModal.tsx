@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { formatLKR } from "@/lib/businessCategories";
+import { escapeHtml, formatColomboDate } from "@/lib/garbageFeeUtils";
 
 export interface ReportBusinessItem {
   businessId: string;
@@ -15,7 +16,7 @@ export interface ReportBusinessItem {
   categorySinhalaName?: string;
   feeYear: number;
   amount: number;
-  paymentStatus: "paid" | "unpaid";
+  paymentStatus: "paid" | "unpaid" | "overdue" | "reversed";
   paymentDate?: string;
   businessStatus: "active" | "inactive";
   receiptNumber?: string;
@@ -30,14 +31,7 @@ interface AnnualPaymentReportModalProps {
 }
 
 function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatColomboDate(iso);
 }
 
 export function AnnualPaymentReportModal({
@@ -46,7 +40,7 @@ export function AnnualPaymentReportModal({
   year,
   records,
 }: AnnualPaymentReportModalProps) {
-  const printAreaRef = useRef<HTMLDivElement>(null);
+  const [printError, setPrintError] = useState<string | null>(null);
 
   // Close on Escape key
   useEffect(() => {
@@ -62,17 +56,24 @@ export function AnnualPaymentReportModal({
 
   if (!isOpen) return null;
 
-  // Split records into Paid and Unpaid separately
+  // Split records into Paid and Unpaid/Overdue (excluding reversed from active totals)
   const paidRecords = records.filter((r) => r.paymentStatus === "paid");
-  const unpaidRecords = records.filter((r) => r.paymentStatus === "unpaid");
+  const unpaidRecords = records.filter(
+    (r) => r.paymentStatus === "unpaid" || r.paymentStatus === "overdue"
+  );
 
-  const totalCollected = paidRecords.reduce((sum, r) => sum + r.amount, 0);
-  const totalOutstanding = unpaidRecords.reduce((sum, r) => sum + r.amount, 0);
-  const totalAssessment = totalCollected + totalOutstanding;
+  const collectedCents = paidRecords.reduce((sum, r) => sum + Math.round(r.amount * 100), 0);
+  const outstandingCents = unpaidRecords.reduce((sum, r) => sum + Math.round(r.amount * 100), 0);
+  const totalCollected = collectedCents / 100;
+  const totalOutstanding = outstandingCents / 100;
+  const totalAssessment = (collectedCents + outstandingCents) / 100;
   const collectionRate =
-    totalAssessment > 0 ? ((totalCollected / totalAssessment) * 100).toFixed(1) : "0.0";
+    collectedCents + outstandingCents > 0
+      ? ((collectedCents / (collectedCents + outstandingCents)) * 100).toFixed(1)
+      : "0.0";
 
-  const generatedDateStr = new Date().toLocaleDateString("en-GB", {
+  const generatedDateStr = new Date().toLocaleString("en-GB", {
+    timeZone: "Asia/Colombo",
     day: "2-digit",
     month: "short",
     year: "numeric",
@@ -81,11 +82,13 @@ export function AnnualPaymentReportModal({
   });
 
   const handlePrint = () => {
+    setPrintError(null);
     const printWindow = window.open("", "_blank", "width=1200,height=850");
     if (!printWindow) {
-      alert("Please allow popups to export the PDF report.");
+      setPrintError("Please allow browser pop-ups to open the printable PDF report.");
       return;
     }
+    printWindow.opener = null;
 
     const htmlContent = `
       <!DOCTYPE html>
@@ -291,9 +294,9 @@ export function AnnualPaymentReportModal({
             <p>Health Division & Solid Waste Management Service • Fiscal Year <strong>FY ${year}</strong></p>
           </div>
           <div class="meta-box">
-            <div><strong>Report ID:</strong> BUC/HMD/GF-REP/${year}</div>
-            <div><strong>Generated:</strong> ${generatedDateStr}</div>
-            <div><strong>Total Scope:</strong> ${records.length} Registered Businesses</div>
+            <div><strong>Report ID:</strong> BUC/HMD/GF-REP/${escapeHtml(year)}</div>
+            <div><strong>Generated:</strong> ${escapeHtml(generatedDateStr)}</div>
+            <div><strong>Total Scope:</strong> ${paidRecords.length + unpaidRecords.length} Active Records</div>
           </div>
         </div>
 
@@ -313,18 +316,18 @@ export function AnnualPaymentReportModal({
           </div>
           <div class="summary-card highlight">
             <div class="label">Total Fee Collected</div>
-            <div class="value">${formatLKR(totalCollected)}</div>
+            <div class="value">${escapeHtml(formatLKR(totalCollected))}</div>
           </div>
           <div class="summary-card highlight">
             <div class="label">Total Outstanding</div>
-            <div class="value" style="color: #800000;">${formatLKR(totalOutstanding)}</div>
+            <div class="value" style="color: #800000;">${escapeHtml(formatLKR(totalOutstanding))}</div>
           </div>
         </div>
 
         <!-- 1. PAID BUSINESSES SECTION -->
         <div class="section-title">
           <span>Part 1: Paid Businesses / ගෙවීම් සම්පූර්ණ කළ ව්‍යාපාර (${paidRecords.length})</span>
-          <span>Subtotal: ${formatLKR(totalCollected)}</span>
+          <span>Subtotal: ${escapeHtml(formatLKR(totalCollected))}</span>
         </div>
 
         <table>
@@ -343,33 +346,33 @@ export function AnnualPaymentReportModal({
           <tbody>
             ${
               paidRecords.length === 0
-                ? `<tr><td colspan="8" class="text-center" style="padding: 15px; color: #777;">No paid business records for FY ${year}.</td></tr>`
+                ? `<tr><td colspan="8" class="text-center" style="padding: 15px; color: #777;">No paid business records for FY ${escapeHtml(year)}.</td></tr>`
                 : paidRecords
                     .map(
                       (r, idx) => `
               <tr>
                 <td class="text-center font-mono">${idx + 1}</td>
-                <td class="font-mono"><strong>${r.registrationNumber}</strong></td>
+                <td class="font-mono"><strong>${escapeHtml(r.registrationNumber)}</strong></td>
                 <td>
-                  <strong>${r.businessName}</strong>
-                  <div style="font-size: 8.5px; color: #666;">${r.businessType}</div>
+                  <strong>${escapeHtml(r.businessName)}</strong>
+                  <div style="font-size: 8.5px; color: #666;">${escapeHtml(r.businessType)}</div>
                 </td>
                 <td>
-                  ${r.ownerName}
+                  ${escapeHtml(r.ownerName)}
                   ${
                     r.ownerIdNumber
-                      ? `<div style="font-size: 8.5px; color: #5a0000; font-family: monospace;">NIC: ${r.ownerIdNumber}</div>`
+                      ? `<div style="font-size: 8.5px; color: #5a0000; font-family: monospace;">NIC: ${escapeHtml(r.ownerIdNumber)}</div>`
                       : ""
                   }
                 </td>
-                <td style="font-size: 9px;">${r.address || "—"}</td>
-                <td class="font-mono">${r.contactNumber || "—"}</td>
-                <td class="text-right font-mono"><strong>${formatLKR(r.amount)}</strong></td>
+                <td style="font-size: 9px;">${escapeHtml(r.address || "—")}</td>
+                <td class="font-mono">${escapeHtml(r.contactNumber || "—")}</td>
+                <td class="text-right font-mono"><strong>${escapeHtml(formatLKR(r.amount))}</strong></td>
                 <td>
-                  <div>${formatDate(r.paymentDate)}</div>
+                  <div>${escapeHtml(formatDate(r.paymentDate))}</div>
                   ${
                     r.receiptNumber
-                      ? `<div style="font-size: 8px; color: #5a0000; font-family: monospace;">Rec: ${r.receiptNumber}</div>`
+                      ? `<div style="font-size: 8px; color: #5a0000; font-family: monospace;">Rec: ${escapeHtml(r.receiptNumber)}</div>`
                       : ""
                   }
                 </td>
@@ -380,7 +383,7 @@ export function AnnualPaymentReportModal({
             }
             <tr class="subtotal-row">
               <td colspan="6" class="text-right">PAID BUSINESSES SUBTOTAL (${paidRecords.length} Businesses):</td>
-              <td class="text-right font-mono">${formatLKR(totalCollected)}</td>
+              <td class="text-right font-mono">${escapeHtml(formatLKR(totalCollected))}</td>
               <td></td>
             </tr>
           </tbody>
@@ -389,7 +392,7 @@ export function AnnualPaymentReportModal({
         <!-- 2. UNPAID BUSINESSES SECTION -->
         <div class="section-title unpaid">
           <span>Part 2: Unpaid / Outstanding Businesses / ගෙවීම් නොකළ ව්‍යාපාර (${unpaidRecords.length})</span>
-          <span>Outstanding Subtotal: ${formatLKR(totalOutstanding)}</span>
+          <span>Outstanding Subtotal: ${escapeHtml(formatLKR(totalOutstanding))}</span>
         </div>
 
         <table>
@@ -408,29 +411,29 @@ export function AnnualPaymentReportModal({
           <tbody>
             ${
               unpaidRecords.length === 0
-                ? `<tr><td colspan="8" class="text-center" style="padding: 15px; color: #777;">All businesses have settled their dues for FY ${year}.</td></tr>`
+                ? `<tr><td colspan="8" class="text-center" style="padding: 15px; color: #777;">All businesses have settled their dues for FY ${escapeHtml(year)}.</td></tr>`
                 : unpaidRecords
                     .map(
                       (r, idx) => `
               <tr>
                 <td class="text-center font-mono">${idx + 1}</td>
-                <td class="font-mono"><strong>${r.registrationNumber}</strong></td>
+                <td class="font-mono"><strong>${escapeHtml(r.registrationNumber)}</strong></td>
                 <td>
-                  <strong>${r.businessName}</strong>
-                  <div style="font-size: 8.5px; color: #666;">${r.businessType}</div>
+                  <strong>${escapeHtml(r.businessName)}</strong>
+                  <div style="font-size: 8.5px; color: #666;">${escapeHtml(r.businessType)}</div>
                 </td>
                 <td>
-                  ${r.ownerName}
+                  ${escapeHtml(r.ownerName)}
                   ${
                     r.ownerIdNumber
-                      ? `<div style="font-size: 8.5px; color: #5a0000; font-family: monospace;">NIC: ${r.ownerIdNumber}</div>`
+                      ? `<div style="font-size: 8.5px; color: #5a0000; font-family: monospace;">NIC: ${escapeHtml(r.ownerIdNumber)}</div>`
                       : ""
                   }
                 </td>
-                <td style="font-size: 9px;">${r.address || "—"}</td>
-                <td class="font-mono">${r.contactNumber || "—"}</td>
-                <td class="text-right font-mono" style="color: #800000;"><strong>${formatLKR(r.amount)}</strong></td>
-                <td><span class="badge-unpaid">UNPAID (Pending)</span></td>
+                <td style="font-size: 9px;">${escapeHtml(r.address || "—")}</td>
+                <td class="font-mono">${escapeHtml(r.contactNumber || "—")}</td>
+                <td class="text-right font-mono" style="color: #800000;"><strong>${escapeHtml(formatLKR(r.amount))}</strong></td>
+                <td><span class="badge-unpaid">${r.paymentStatus === "overdue" ? "OVERDUE" : "UNPAID (Pending)"}</span></td>
               </tr>
             `
                     )
@@ -438,7 +441,7 @@ export function AnnualPaymentReportModal({
             }
             <tr class="subtotal-row">
               <td colspan="6" class="text-right">OUTSTANDING ARREARS SUBTOTAL (${unpaidRecords.length} Businesses):</td>
-              <td class="text-right font-mono" style="color: #800000;">${formatLKR(totalOutstanding)}</td>
+              <td class="text-right font-mono" style="color: #800000;">${escapeHtml(formatLKR(totalOutstanding))}</td>
               <td></td>
             </tr>
           </tbody>
@@ -466,16 +469,8 @@ export function AnnualPaymentReportModal({
         <!-- Footer -->
         <div class="footer-note">
           <span>Official Document • Urban Services Portal Balangoda (USPB)</span>
-          <span>Collection Rate: ${collectionRate}% • Generated on: ${generatedDateStr}</span>
+          <span>Amount Collection Rate: ${escapeHtml(collectionRate)}% • Generated on: ${escapeHtml(generatedDateStr)} (IST)</span>
         </div>
-
-        <script>
-          window.onload = function() {
-            setTimeout(function() {
-              window.print();
-            }, 300);
-          };
-        </script>
       </body>
       </html>
     `;
@@ -483,6 +478,14 @@ export function AnnualPaymentReportModal({
     printWindow.document.open();
     printWindow.document.write(htmlContent);
     printWindow.document.close();
+    window.setTimeout(() => {
+      try {
+        printWindow.focus();
+        printWindow.print();
+      } catch {
+        // User may have closed the popup early
+      }
+    }, 300);
   };
 
   return (
@@ -538,10 +541,16 @@ export function AnnualPaymentReportModal({
           </div>
         </div>
 
+        {/* Error Notice */}
+        {printError && (
+          <div className="mx-6 mt-3 rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs font-medium text-[#800000]">
+            {printError}
+          </div>
+        )}
+
         {/* Scrollable Report Document Body (A4 styled layout) */}
         <div className="flex-1 overflow-y-auto bg-[#e5dfde] p-4 sm:p-6">
           <div
-            ref={printAreaRef}
             className="max-w-[980px] mx-auto bg-white rounded-lg shadow-md p-6 sm:p-8 text-[#2a2a2a] border border-[#dcc6c4]"
           >
             {/* Document Header */}
