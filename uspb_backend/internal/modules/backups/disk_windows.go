@@ -10,8 +10,8 @@ import (
 )
 
 var (
-	kernel32DLL         = syscall.NewLazyDLL("kernel32.dll")
-	procGetDiskFreeExW  = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
+	kernel32DLL        = syscall.NewLazyDLL("kernel32.dll")
+	procGetDiskFreeExW = kernel32DLL.NewProc("GetDiskFreeSpaceExW")
 )
 
 // GetDiskUsage returns total, free, and used disk space for the filesystem containing path.

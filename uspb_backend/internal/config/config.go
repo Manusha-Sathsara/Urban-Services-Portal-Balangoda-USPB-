@@ -12,24 +12,24 @@ import (
 
 // Config holds validated runtime configuration for the USPB backend.
 type Config struct {
-	Port               string
-	Env                string
-	DBHost             string
-	DBPort             string
-	DBUser             string
-	DBPassword         string
-	DBName             string
-	DBSSLMode          string
-	JWTSecret          string
-	AccessTokenTTL     time.Duration
-	RefreshTokenTTL    time.Duration
-	CookieSecure       bool
-	CookieSameSite     string
-	AllowedOrigins     []string
-	LoginRateLimitMax  int
-	LoginRateLimitWin  time.Duration
-	LockoutThreshold   int
-	LockoutDuration    time.Duration
+	Port              string
+	Env               string
+	DBHost            string
+	DBPort            string
+	DBUser            string
+	DBPassword        string
+	DBName            string
+	DBSSLMode         string
+	JWTSecret         string
+	AccessTokenTTL    time.Duration
+	RefreshTokenTTL   time.Duration
+	CookieSecure      bool
+	CookieSameSite    string
+	AllowedOrigins    []string
+	LoginRateLimitMax int
+	LoginRateLimitWin time.Duration
+	LockoutThreshold  int
+	LockoutDuration   time.Duration
 
 	// Backup, restore, and migrations configuration
 	BackupLocalDir          string

@@ -23,16 +23,16 @@ import (
 )
 
 const (
-	backupAdvisoryLockKey       int64 = 88421001
-	alertThrottleWindow               = 6 * time.Hour
-	maxOffsiteAttemptsBeforeFail      = 3
-	maintenanceTickerInterval         = 15 * time.Minute
-	diskWarningPercent                = 80.0
-	diskCriticalPercent               = 90.0
-	defaultMaxUploadMB                = 500
-	defaultStaleAlertHours            = 26
-	restoreConfirmationToken          = "RESTORE"
-	scheduledBackupTimeout            = time.Hour
+	backupAdvisoryLockKey        int64 = 88421001
+	alertThrottleWindow                = 6 * time.Hour
+	maxOffsiteAttemptsBeforeFail       = 3
+	maintenanceTickerInterval          = 15 * time.Minute
+	diskWarningPercent                 = 80.0
+	diskCriticalPercent                = 90.0
+	defaultMaxUploadMB                 = 500
+	defaultStaleAlertHours             = 26
+	restoreConfirmationToken           = "RESTORE"
+	scheduledBackupTimeout             = time.Hour
 )
 
 var (

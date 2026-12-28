@@ -10,12 +10,12 @@ import (
 )
 
 type memoryBadgeRepository struct {
-	mu          sync.RWMutex
-	badges      map[int]*BadgeDefinition
-	histories   map[int][]BadgeThresholdHistory
-	students    map[int]*Student
-	awards      map[int]*StudentBadgeAward
-	auditLogs   []struct {
+	mu        sync.RWMutex
+	badges    map[int]*BadgeDefinition
+	histories map[int][]BadgeThresholdHistory
+	students  map[int]*Student
+	awards    map[int]*StudentBadgeAward
+	auditLogs []struct {
 		awardID     int
 		action      string
 		performedBy string
