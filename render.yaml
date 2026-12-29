@@ -1,0 +1,79 @@
+# Temporary Render Blueprint for testing/showcasing USPB (safe to delete after testing).
+# Usage: Push this file to a temporary branch (e.g. temp/render-test) and create a
+# Blueprint in Render Dashboard -> New -> Blueprint.
+#
+# Notes:
+# - Render Free PostgreSQL expires after 30 days.
+# - Render Free Web Service sleeps after ~15 min idle (30-60s cold start).
+# - Local backups in /data/backups are ephemeral on the Free plan (cleared on restart/redeploy).
+# - After first deploy, run migrations + seed against the Render Postgres External Database URL.
+
+databases:
+  - name: uspb-test-db
+    databaseName: uspb_auth_db
+    user: uspb_app
+    plan: free
+    region: singapore
+
+services:
+  - type: web
+    name: uspb-test-api
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: uspb_backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/ready
+    envVars:
+      - key: PORT
+        value: "8080"
+      - key: APP_ENV
+        value: production
+      - key: DB_HOST
+        fromDatabase:
+          name: uspb-test-db
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: uspb-test-db
+          property: port
+      - key: DB_NAME
+        fromDatabase:
+          name: uspb-test-db
+          property: database
+      - key: DB_USER
+        fromDatabase:
+          name: uspb-test-db
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: uspb-test-db
+          property: password
+      - key: DB_SSLMODE
+        value: require
+      - key: JWT_SECRET
+        generateValue: true
+      # Must be EXACTLY 64 hex characters (32 bytes). Render prompts for this on setup.
+      # Generate with: openssl rand -hex 32
+      - key: BACKUP_ENCRYPTION_KEY
+        sync: false
+      - key: BACKUP_LOCAL_DIR
+        value: /data/backups
+      - key: BACKUP_DB_USER
+        fromDatabase:
+          name: uspb-test-db
+          property: user
+      - key: BACKUP_DB_PASSWORD
+        fromDatabase:
+          name: uspb-test-db
+          property: password
+      - key: MIGRATIONS_DIR
+        value: /app/migrations
+      - key: COOKIE_SECURE
+        value: "true"
+      # Cross-origin temporary test setup (Vercel *.vercel.app -> Render *.onrender.com).
+      - key: COOKIE_SAMESITE
+        value: "None"
+      # Set to your exact Vercel URL after deploying the frontend, e.g. https://uspb-demo.vercel.app
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
