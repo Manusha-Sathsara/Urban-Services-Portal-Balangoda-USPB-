@@ -11,18 +11,29 @@ INIT_DB_NAME="${DB_NAME:-uspb_auth_db}"
 
 echo "[temp-init] checking database schema on ${INIT_DB_HOST}:${INIT_DB_PORT}/${INIT_DB_NAME}..."
 
-EXISTS="$(psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -tAc "SELECT to_regclass('public.users');" 2>/dev/null || echo "")"
-EXISTS="$(echo "$EXISTS" | tr -d '[:space:]')"
+psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'uspb_app') THEN CREATE ROLE uspb_app NOLOGIN; END IF; END \$\$;" || echo "[temp-init] note: could not ensure uspb_app role (continuing)"
 
-if [ -z "$EXISTS" ] || [ "$EXISTS" = "" ]; then
-  echo "[temp-init] public.users not found — applying migrations in sorted order..."
+USERS_EXISTS="$(psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -tAc "SELECT to_regclass('public.users');" 2>/dev/null || echo "")"
+USERS_EXISTS="$(echo "$USERS_EXISTS" | tr -d '[:space:]')"
+
+if [ -z "$USERS_EXISTS" ]; then
+  echo "[temp-init] public.users not found — applying all migrations in sorted order..."
   for f in $(ls -1 /app/migrations/*.up.sql | sort); do
     echo "[temp-init] applying $(basename "$f")"
     psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -v ON_ERROR_STOP=1 -f "$f"
   done
   echo "[temp-init] all migrations applied."
 else
-  echo "[temp-init] schema already initialized (public.users exists)."
+  BACKUPS_EXISTS="$(psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -tAc "SELECT to_regclass('public.backup_records');" 2>/dev/null || echo "")"
+  BACKUPS_EXISTS="$(echo "$BACKUPS_EXISTS" | tr -d '[:space:]')"
+  if [ -z "$BACKUPS_EXISTS" ]; then
+    echo "[temp-init] public.backup_records not found — applying 000010 and 000011..."
+    psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -v ON_ERROR_STOP=1 -f /app/migrations/000010_school_payouts.up.sql
+    psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -v ON_ERROR_STOP=1 -f /app/migrations/000011_backups_system.up.sql
+    echo "[temp-init] 000010 and 000011 applied."
+  else
+    echo "[temp-init] schema already initialized (public.users and public.backup_records exist)."
+  fi
 fi
 
 if [ -n "${ADMIN_USERNAME:-}" ] && [ -n "${ADMIN_PASSWORD:-}" ]; then
