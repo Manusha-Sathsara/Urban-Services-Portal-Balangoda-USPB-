@@ -24,10 +24,8 @@ import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { StatCard } from "@/components/shared/StatCard";
 import { BusinessStatusBadge } from "@/components/shared/BusinessStatusBadge";
 import {
-  MOCK_BUSINESSES,
   BUSINESS_TYPES,
   computeBusinessStats,
-  generateRegistrationNumber,
   type Business,
   type BusinessStatus,
   type BusinessType,
@@ -37,7 +35,17 @@ import {
   getCategoryByName,
   formatLKR,
 } from "@/lib/businessCategories";
-import { fetchBusinesses, createBusiness } from "@/services/garbageFeeService";
+import {
+  fetchBusinesses,
+  createBusiness,
+  toggleBusinessStatus,
+} from "@/services/garbageFeeService";
+import {
+  getColomboToday,
+  isValidOptionalNic,
+  isValidPhoneNumber,
+  sanitizeTelHref,
+} from "@/lib/garbageFeeUtils";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -450,10 +458,12 @@ function AddBusinessDrawer({
 
     if (!form.ownerIdNumber.trim())
       errs.ownerIdNumber = "Owner ID (NIC) number is required.";
+    else if (!isValidOptionalNic(form.ownerIdNumber))
+      errs.ownerIdNumber = "Enter a valid Sri Lankan NIC (9 digits + V/X, or 12 digits).";
 
     if (!form.contactNumber.trim())
       errs.contactNumber = "Contact number is required.";
-    else if (!validateContactNumber(form.contactNumber))
+    else if (!isValidPhoneNumber(form.contactNumber))
       errs.contactNumber =
         "Enter a valid Sri Lankan phone number (e.g. 0712345678).";
 
@@ -493,16 +503,9 @@ function AddBusinessDrawer({
     }
     setSubmitting(true);
 
-    // ⚠️ No real backend API available yet — simulate async operation.
-    await new Promise((r) => setTimeout(r, 800));
-
     const newBusiness: Business = {
-      id: `biz-${Date.now()}`,
-      registrationNumber:
-        form.registrationNumber.trim() ||
-        generateRegistrationNumber(
-          existingRegNumbers.map((r, i) => ({ id: String(i) }) as Business)
-        ),
+      id: "",
+      registrationNumber: form.registrationNumber.trim(),
       businessName: form.businessName.trim(),
       ownerName: form.ownerName.trim(),
       ownerIdNumber: form.ownerIdNumber.trim(),
@@ -512,11 +515,14 @@ function AddBusinessDrawer({
       address: form.address.trim(),
       contactNumber: form.contactNumber.trim(),
       status: form.status,
-      createdAt: new Date().toISOString().slice(0, 10),
+      createdAt: getColomboToday(),
     };
 
-    setSubmitting(false);
-    onSuccess(newBusiness);
+    try {
+      await onSuccess(newBusiness);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -790,11 +796,9 @@ function AddBusinessDrawer({
             </Field>
           </section>
 
-          {/* Dev note */}
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] text-amber-800 leading-relaxed">
-            <strong>⚠️ Development Note:</strong> The backend API is not yet connected.
-            Submitted businesses are stored in temporary in-memory state only and will
-            be lost on page refresh.
+          {/* Info note */}
+          <div className="rounded-lg border border-[#dcc6c4] bg-[#faf4f3] px-4 py-3 text-[11px] text-[#5a0000] leading-relaxed">
+            New businesses are saved directly to the Balangoda Urban Council database and receive an automatic sequential registration number when left blank.
           </div>
         </form>
 
@@ -876,7 +880,9 @@ function SuccessToast({
 // ─────────────────────────────────────────────────────────────────────────────
 export default function BusinessManagementPage() {
   // ── State ──────────────────────────────────────────────────────────────
-  const [businesses, setBusinesses] = useState<Business[]>(MOCK_BUSINESSES);
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | BusinessStatus>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -885,18 +891,33 @@ export default function BusinessManagementPage() {
   const [viewTarget, setViewTarget] = useState<Business | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Sync with backend API
+  const loadBusinesses = useCallback(async (isActive?: () => boolean) => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchBusinesses({ limit: 200 });
+      if (isActive && !isActive()) return;
+      setBusinesses((res.businesses ?? []) as Business[]);
+    } catch (err) {
+      if (isActive && !isActive()) return;
+      setBusinesses([]);
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load businesses.");
+    } finally {
+      if (!isActive || isActive()) setLoading(false);
+    }
+  }, []);
+
+  // Sync strictly with live backend API
   useEffect(() => {
     let active = true;
-    fetchBusinesses({ limit: 100 }).then((res) => {
-      if (active && res && res.businesses && res.businesses.length > 0) {
-        setBusinesses(res.businesses);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      void loadBusinesses(() => active);
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
-  }, []);
+  }, [loadBusinesses]);
 
   // ── Derived / filtered data ────────────────────────────────────────────
   const stats = useMemo(() => computeBusinessStats(businesses), [businesses]);
@@ -949,15 +970,29 @@ export default function BusinessManagementPage() {
   }, []);
 
   const handleBusinessAdded = useCallback(async (newBusiness: Business) => {
-    setBusinesses((prev) => [newBusiness, ...prev]);
-    setDrawerOpen(false);
-    setToast(`"${newBusiness.businessName}" has been registered successfully.`);
+    setErrorMsg(null);
     try {
-      await createBusiness(newBusiness);
+      const created = await createBusiness({
+        registrationNumber: newBusiness.registrationNumber || undefined,
+        businessName: newBusiness.businessName,
+        ownerName: newBusiness.ownerName,
+        ownerIdNumber: newBusiness.ownerIdNumber,
+        businessType: newBusiness.businessType,
+        categorySinhalaName: newBusiness.categorySinhalaName,
+        price: newBusiness.price,
+        address: newBusiness.address,
+        contactNumber: newBusiness.contactNumber,
+        status: newBusiness.status,
+      });
+      setBusinesses((prev) => [created as Business, ...prev]);
+      setDrawerOpen(false);
+      setToast(`"${created.businessName}" (${created.registrationNumber}) registered successfully.`);
     } catch (err) {
-      console.warn("Backend sync failed:", err);
+      setErrorMsg(err instanceof Error ? err.message : "Could not register business.");
     }
   }, []);
+
+  void toggleBusinessStatus;
 
   const existingRegNumbers = useMemo(
     () => businesses.map((b) => b.registrationNumber),
@@ -1236,7 +1271,7 @@ export default function BusinessManagementPage() {
                     {/* Contact */}
                     <td className="px-5 py-3 text-[13px] whitespace-nowrap">
                       <a
-                        href={`tel:${business.contactNumber}`}
+                        href={sanitizeTelHref(business.contactNumber)}
                         className="text-[#5a0000] hover:underline"
                       >
                         {business.contactNumber}
@@ -1273,11 +1308,11 @@ export default function BusinessManagementPage() {
         {/* Data source note */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying mock data for development. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/businesses
-            </code>{" "}
-            when the backend is available.
+            {loading
+              ? "Loading registered businesses..."
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : `Showing ${businesses.length} registered businesses from Balangoda Urban Council database.`}
           </p>
         </div>
       </section>

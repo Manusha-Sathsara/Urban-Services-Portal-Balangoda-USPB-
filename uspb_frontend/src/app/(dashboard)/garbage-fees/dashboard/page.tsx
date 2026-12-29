@@ -26,28 +26,24 @@ import {
   RegisterBusinessModal,
   NewBusinessData,
 } from "@/components/garbage-fees/RegisterBusinessModal";
-import {
-  MOCK_BUSINESS_RECORDS,
-  AVAILABLE_YEARS,
-  DEFAULT_YEAR,
-  computeDashboardStats,
-  type BusinessFeeRecord,
-} from "./mockData";
 import { formatLKR } from "@/lib/businessCategories";
-import { fetchDashboard, createBusiness } from "@/services/garbageFeeService";
+import {
+  fetchDashboard,
+  fetchNextRegistrationNumber,
+  createBusiness,
+} from "@/services/garbageFeeService";
+import {
+  formatColomboDate,
+  getColomboYear,
+  sanitizeTelHref,
+} from "@/lib/garbageFeeUtils";
+import type { BusinessFeeRecord, DashboardStats } from "@/types";
 
 // ---------------------------------------------------------------------------
-// Utility: format ISO date to a readable string
+// Utility: format ISO date to a readable string (Sri Lanka timezone safe)
 // ---------------------------------------------------------------------------
 function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatColomboDate(iso);
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +214,7 @@ function BusinessRecordDetailsModal({
             <span className="text-[#8a5a58] font-medium shrink-0">Contact Number</span>
             <span className="font-mono text-[#4a4a4a]">
               {record.contactNumber ? (
-                <a href={`tel:${record.contactNumber}`} className="text-[#5a0000] hover:underline">
+                <a href={sanitizeTelHref(record.contactNumber)} className="text-[#5a0000] hover:underline">
                   {record.contactNumber}
                 </a>
               ) : (
@@ -310,8 +306,21 @@ function SuccessToast({
 // Main Dashboard Page
 // ---------------------------------------------------------------------------
 export default function GarbageFeeDashboardPage() {
-  const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_YEAR);
-  const [records, setRecords] = useState<BusinessFeeRecord[]>(MOCK_BUSINESS_RECORDS);
+  const [selectedYear, setSelectedYear] = useState<number>(getColomboYear());
+  const [availableYears, setAvailableYears] = useState<number[]>([getColomboYear()]);
+  const [records, setRecords] = useState<BusinessFeeRecord[]>([]);
+  const [stats, setStats] = useState<DashboardStats>({
+    totalBusinesses: 0,
+    paidBusinesses: 0,
+    unpaidBusinesses: 0,
+    totalCollected: 0,
+    totalExpected: 0,
+    collectionRate: 0,
+  });
+  const [serverTypes, setServerTypes] = useState<string[]>([]);
+  const [nextRegistrationNumber, setNextRegistrationNumber] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -321,52 +330,54 @@ export default function GarbageFeeDashboardPage() {
   const [viewingRecord, setViewingRecord] = useState<BusinessFeeRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Sync data with backend API with seamless fallback
+  const loadDashboard = useMemo(
+    () => async (yr: number, isActive?: () => boolean) => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const [res, nextReg] = await Promise.all([
+          fetchDashboard(yr, { limit: 200 }),
+          fetchNextRegistrationNumber(yr),
+        ]);
+        if (isActive && !isActive()) return;
+        setRecords(res.records ?? []);
+        setStats(res.stats);
+        setAvailableYears(res.availableYears?.length ? res.availableYears : [yr]);
+        setServerTypes(res.businessTypes ?? []);
+        setNextRegistrationNumber(nextReg);
+      } catch (err) {
+        if (isActive && !isActive()) return;
+        setRecords([]);
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load dashboard data.");
+      } finally {
+        if (!isActive || isActive()) setLoading(false);
+      }
+    },
+    []
+  );
+
+  // Sync data strictly from live backend API (clear stale year rows first)
   useEffect(() => {
     let active = true;
-    fetchDashboard(selectedYear).then((res) => {
-      if (active && res && res.records && res.records.length > 0) {
-        setRecords(res.records);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      void loadDashboard(selectedYear, () => active);
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
-  }, [selectedYear]);
-
-  // Derive dashboard stats from state records for selectedYear
-  const stats = useMemo(
-    () => computeDashboardStats(records, selectedYear),
-    [records, selectedYear]
-  );
+  }, [selectedYear, loadDashboard]);
 
   // All records for the selected fee year
-  const yearRecords = useMemo(
-    () => records.filter((r) => r.feeYear === selectedYear),
-    [records, selectedYear]
-  );
+  const yearRecords = records;
 
-  // Generate next sequential registration number for the selected year
-  const nextRegistrationNumber = useMemo(() => {
-    const prefix = `BAL-BUS-${selectedYear}-`;
-    const yearMatches = records
-      .filter((r) => r.id.startsWith(prefix))
-      .map((r) => {
-        const numPart = parseInt(r.id.replace(prefix, ""), 10);
-        return isNaN(numPart) ? 0 : numPart;
-      });
-    const maxNum = yearMatches.length > 0 ? Math.max(...yearMatches) : 0;
-    return `BAL-BUS-${selectedYear}-${String(maxNum + 1).padStart(3, "0")}`;
-  }, [records, selectedYear]);
-
-  // Dynamically derive available business types from existing records
   const availableBusinessTypes = useMemo(() => {
-    const types = new Set<string>();
+    const types = new Set<string>(serverTypes);
     records.forEach((r) => {
       if (r.businessType) types.add(r.businessType);
     });
     return Array.from(types).sort();
-  }, [records]);
+  }, [serverTypes, records]);
 
   // Filtered records matching search and filter selections
   const filteredRecords = useMemo(() => {
@@ -375,9 +386,11 @@ export default function GarbageFeeDashboardPage() {
       const matchesSearch =
         !q ||
         record.businessName.toLowerCase().includes(q) ||
+        (record.registrationNumber && record.registrationNumber.toLowerCase().includes(q)) ||
         (record.ownerName && record.ownerName.toLowerCase().includes(q)) ||
         (record.ownerIdNumber && record.ownerIdNumber.toLowerCase().includes(q)) ||
         (record.address && record.address.toLowerCase().includes(q)) ||
+        (record.receiptNumber && record.receiptNumber.toLowerCase().includes(q)) ||
         record.id.toLowerCase().includes(q);
 
       const matchesStatus =
@@ -402,12 +415,12 @@ export default function GarbageFeeDashboardPage() {
     setTypeFilter("all");
   };
 
-  // Handle new business registration from the modal form
+  // Await live backend registration before closing modal or showing success
   const handleRegisterBusiness = async (data: NewBusinessData) => {
     const wardName = data.ward.includes(" - ") ? data.ward.split(" - ")[0] : data.ward;
-
-    const newRecord: BusinessFeeRecord = {
-      id: data.registrationNumber,
+    setErrorMsg(null);
+    const created = await createBusiness({
+      registrationNumber: data.registrationNumber || undefined,
       businessName: data.businessName,
       ownerName: data.ownerName,
       ownerIdNumber: data.ownerIdNumber,
@@ -417,38 +430,18 @@ export default function GarbageFeeDashboardPage() {
       address: data.address,
       contactNumber: data.contactNumber,
       ward: wardName,
+      price: data.price,
       feeYear: selectedYear,
-      feeAmount: data.price,
-      status: "unpaid",
-    };
+      status: "active",
+    });
 
-    setRecords((prev) => [newRecord, ...prev]);
-
-    // Send to backend API
-    try {
-      await createBusiness({
-        registrationNumber: data.registrationNumber,
-        businessName: data.businessName,
-        ownerName: data.ownerName,
-        ownerIdNumber: data.ownerIdNumber,
-        businessType: data.categoryName,
-        categorySinhalaName: data.categorySinhalaName,
-        categoryId: data.categoryId,
-        address: data.address,
-        contactNumber: data.contactNumber,
-        ward: wardName,
-        price: data.price,
-        feeYear: selectedYear,
-        status: "active",
-      });
-    } catch (err) {
-      console.warn("Backend registration error handled:", err);
-    }
-
+    await loadDashboard(selectedYear);
     setToastMessage(
-      `"${data.businessName}" registered successfully under "${data.categoryName}" with annual fee of ${formatLKR(data.price)}.`
+      `"${created.businessName}" (${created.registrationNumber}) registered with annual fee ${formatLKR(created.price ?? data.price)}.`
     );
   };
+
+  const AVAILABLE_YEARS = availableYears;
 
   return (
     <div className="space-y-6">
@@ -760,14 +753,14 @@ export default function GarbageFeeDashboardPage() {
           </div>
         )}
 
-        {/* Table footer — data source note */}
+        {/* Table footer — live status note */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying mock data for development. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/dashboard?year={selectedYear}
-            </code>{" "}
-            when the backend is available.
+            {loading
+              ? "Loading live municipal records..."
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : `Showing live FY ${selectedYear} records from Balangoda Urban Council database.`}
           </p>
         </div>
       </section>

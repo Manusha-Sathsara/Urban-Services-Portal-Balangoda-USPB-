@@ -25,26 +25,39 @@ import { useState, useMemo, useRef, useEffect } from "react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import {
-  MOCK_BUSINESSES,
   BUSINESS_TYPES,
-  INITIAL_PAYMENT_RECORDS,
-  AVAILABLE_PAYMENT_YEARS,
   DEFAULT_PAYMENT_YEAR,
-  getEstablishedFee,
   computePaymentStats,
   type PaymentRecord,
   type Business,
 } from "./mockData";
 import {
+  fetchBusinesses,
   fetchPayments,
   recordPayment,
   updatePayment,
+  reversePayment,
 } from "@/services/garbageFeeService";
+import {
+  formatColomboDate,
+  getColomboToday,
+  getColomboYear,
+  isValidMoneyInput,
+} from "@/lib/garbageFeeUtils";
+import { useAuth } from "@/lib/auth";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
 const PAGE_SIZE = 8;
+const CURRENT_COLOMBO_YEAR = getColomboYear();
+const AVAILABLE_PAYMENT_YEARS = [
+  CURRENT_COLOMBO_YEAR + 1,
+  CURRENT_COLOMBO_YEAR,
+  CURRENT_COLOMBO_YEAR - 1,
+  CURRENT_COLOMBO_YEAR - 2,
+  CURRENT_COLOMBO_YEAR - 3,
+];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Utility Functions
@@ -57,18 +70,11 @@ function formatLKR(amount: number): string {
 }
 
 function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatColomboDate(iso);
 }
 
 function getTodayISODate(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getColomboToday();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -496,19 +502,19 @@ function RecordPaymentDrawerForm({
     return () => document.removeEventListener("keydown", handler);
   }, [submitting, onClose]);
 
-  // Handle business selection change
+  // Handle business selection change (reads live business tariff price from DB)
   function handleBusinessChange(e: React.ChangeEvent<HTMLSelectElement>) {
     const selectedId = e.target.value;
     const selectedBiz = allBusinesses.find((b) => b.id === selectedId);
 
     if (selectedBiz) {
-      const establishedAmount = getEstablishedFee(selectedBiz.id);
+      const livePrice = typeof selectedBiz.price === "number" ? selectedBiz.price : 0;
       setForm((prev) => ({
         ...prev,
         businessId: selectedBiz.id,
         registrationNumber: selectedBiz.registrationNumber,
         businessType: selectedBiz.businessType,
-        amount: String(establishedAmount),
+        amount: livePrice > 0 ? String(livePrice) : "",
       }));
     } else {
       setForm((prev) => ({
@@ -562,9 +568,9 @@ function RecordPaymentDrawerForm({
       errs.feeYear = "Please select a valid fee assessment year.";
     }
 
-    const numAmount = Number(form.amount);
-    if (!form.amount || isNaN(numAmount) || numAmount <= 0) {
-      errs.amount = "Annual fee amount must be greater than zero.";
+    const moneyCheck = isValidMoneyInput(form.amount, form.status === "unpaid");
+    if (!moneyCheck.ok) {
+      errs.amount = moneyCheck.error || "Enter a valid annual fee amount.";
     }
 
     if (form.status === "paid") {
@@ -602,18 +608,13 @@ function RecordPaymentDrawerForm({
 
     setSubmitting(true);
 
-    // Simulate network response
-    await new Promise((r) => setTimeout(r, 700));
-
     const selectedBiz = allBusinesses.find((b) => b.id === form.businessId);
     const businessName = selectedBiz
       ? selectedBiz.businessName
       : editRecord?.businessName || "Unknown";
 
     const savedRecord: PaymentRecord = {
-      id: editRecord
-        ? editRecord.id
-        : `PAY-${form.feeYear}-${String(Date.now()).slice(-4)}`,
+      id: editRecord ? editRecord.id : "",
       businessId: form.businessId,
       businessName,
       registrationNumber: form.registrationNumber,
@@ -622,17 +623,18 @@ function RecordPaymentDrawerForm({
       amount: Number(form.amount),
       status: form.status,
       paymentDate: form.status === "paid" ? form.paymentDate : undefined,
+      // Leave blank when not manually supplied so the server assigns an official sequential receipt number.
       receiptNumber:
-        form.status === "paid"
-          ? form.receiptNumber.trim() ||
-            `REC-${form.feeYear}-${String(Math.floor(1000 + Math.random() * 9000))}`
-          : undefined,
+        form.status === "paid" ? form.receiptNumber.trim() || undefined : undefined,
       notes: form.notes.trim() || undefined,
       updatedAt: getTodayISODate(),
     };
 
-    setSubmitting(false);
-    onSave(savedRecord, isEditMode);
+    try {
+      await onSave(savedRecord, isEditMode);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const inputCls = (err?: string) =>
@@ -1045,30 +1047,52 @@ function ToastNotification({
 // ─────────────────────────────────────────────────────────────────────────────
 export default function PaymentManagementPage() {
   // ── State ─────────────────────────────────────────────────────────────────
-  const [records, setRecords] = useState<PaymentRecord[]>(INITIAL_PAYMENT_RECORDS);
+  const [records, setRecords] = useState<PaymentRecord[]>([]);
   const [search, setSearch] = useState("");
-  const [yearFilter, setYearFilter] = useState<number | "all">(DEFAULT_PAYMENT_YEAR);
+  const [yearFilter, setYearFilter] = useState<number | "all">(CURRENT_COLOMBO_YEAR);
   const [statusFilter, setStatusFilter] = useState<"all" | "paid" | "unpaid">("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
 
   // Drawer & modal controls
+  const { user } = useAuth();
+  const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<PaymentRecord | null>(null);
   const [viewingRecord, setViewingRecord] = useState<PaymentRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Sync with backend API
+  // Sync strictly with live backend API
   useEffect(() => {
     let active = true;
     const year = yearFilter === "all" ? undefined : yearFilter;
-    fetchPayments({ year, limit: 100 }).then((res) => {
-      if (active && res && res.payments && res.payments.length > 0) {
-        setRecords(res.payments);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      setLoading(true);
+      setErrorMsg(null);
+      Promise.all([
+        fetchPayments({ year, limit: 200 }),
+        fetchBusinesses({ limit: 200 }),
+      ])
+        .then(([payRes, bizRes]) => {
+          if (!active) return;
+          setRecords((payRes.payments ?? []) as PaymentRecord[]);
+          setLiveBusinesses((bizRes.businesses ?? []) as Business[]);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setRecords([]);
+          setLiveBusinesses([]);
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load payment records.");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
   }, [yearFilter]);
 
@@ -1086,7 +1110,8 @@ export default function PaymentManagementPage() {
       const matchesSearch =
         !q ||
         r.businessName.toLowerCase().includes(q) ||
-        r.registrationNumber.toLowerCase().includes(q);
+        r.registrationNumber.toLowerCase().includes(q) ||
+        (r.receiptNumber && r.receiptNumber.toLowerCase().includes(q));
 
       const matchesYear =
         yearFilter === "all" || r.feeYear === Number(yearFilter);
@@ -1151,45 +1176,61 @@ export default function PaymentManagementPage() {
   };
 
   const handleSavePayment = async (savedRecord: PaymentRecord, isUpdate: boolean) => {
-    if (isUpdate) {
-      setRecords((prev) =>
-        prev.map((r) => (r.id === savedRecord.id ? savedRecord : r))
-      );
-      setToastMessage(
-        `Payment record for "${savedRecord.businessName}" updated successfully.`
-      );
-      try {
-        await updatePayment(savedRecord.id, {
-          amount: savedRecord.amount,
-          status: savedRecord.status,
-          paymentDate: savedRecord.paymentDate,
-          receiptNumber: savedRecord.receiptNumber,
-          notes: savedRecord.notes,
-        });
-      } catch (err) {
-        console.warn("Backend payment update failed:", err);
-      }
-    } else {
-      setRecords((prev) => [savedRecord, ...prev]);
-      setToastMessage(
-        `Annual fee payment recorded for "${savedRecord.businessName}".`
-      );
-      try {
-        await recordPayment({
+    setErrorMsg(null);
+    try {
+      if (isUpdate) {
+        if (editingRecord?.status === "paid" && savedRecord.status === "unpaid") {
+          if (user?.role !== "ADMIN") {
+            throw new Error("Only a System Administrator can reverse a settled receipt.");
+          }
+          const confirmed = window.confirm(
+            `Reverse paid receipt ${editingRecord.receiptNumber || editingRecord.id}? The original receipt will stay in history marked as REVERSED.`
+          );
+          if (!confirmed) return;
+          const reason = window.prompt("Enter mandatory reversal reason (at least 5 characters):");
+          if (!reason || reason.trim().length < 5) {
+            throw new Error("A reversal reason of at least 5 characters is required.");
+          }
+          await reversePayment(savedRecord.id, reason.trim());
+          setRecords((prev) => prev.filter((r) => r.id !== savedRecord.id));
+          setToastMessage(`Payment receipt reversed for "${savedRecord.businessName}".`);
+        } else {
+          const updated = await updatePayment(savedRecord.id, {
+            amount: savedRecord.amount,
+            status: savedRecord.status,
+            paymentDate: savedRecord.paymentDate,
+            receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
+            notes: savedRecord.notes,
+          });
+          setRecords((prev) =>
+            prev.map((r) => (r.id === updated.id ? (updated as PaymentRecord) : r))
+          );
+          setToastMessage(
+            `Payment record for "${updated.businessName}" updated successfully.`
+          );
+        }
+      } else {
+        const created = await recordPayment({
           businessId: savedRecord.businessId,
           feeYear: savedRecord.feeYear,
           amount: savedRecord.amount,
           status: savedRecord.status,
           paymentDate: savedRecord.paymentDate,
-          receiptNumber: savedRecord.receiptNumber,
+          receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
           notes: savedRecord.notes,
         });
-      } catch (err) {
-        console.warn("Backend payment record failed:", err);
+        setRecords((prev) => [created as PaymentRecord, ...prev]);
+        setToastMessage(
+          created.receiptNumber
+            ? `Payment recorded for "${created.businessName}" (Receipt: ${created.receiptNumber}).`
+            : `Annual fee record saved for "${created.businessName}".`
+        );
       }
+      setDrawerOpen(false);
+      setEditingRecord(null);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not save payment record.");
     }
-    setDrawerOpen(false);
-    setEditingRecord(null);
   };
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1550,11 +1591,11 @@ export default function PaymentManagementPage() {
         {/* Data Source Footnote */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying mock payment data for development. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/payments?year={yearFilter}
-            </code>{" "}
-            when the backend API is connected.
+            {loading
+              ? "Loading live payment records..."
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : "Showing live payment records from Balangoda Urban Council database. Receipt numbers are generated automatically on the server."}
           </p>
         </div>
       </section>
@@ -1565,7 +1606,7 @@ export default function PaymentManagementPage() {
       <RecordPaymentDrawer
         open={drawerOpen}
         editRecord={editingRecord}
-        allBusinesses={MOCK_BUSINESSES}
+        allBusinesses={liveBusinesses}
         existingRecords={records}
         onClose={() => {
           setDrawerOpen(false);

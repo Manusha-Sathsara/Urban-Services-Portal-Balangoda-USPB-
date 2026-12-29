@@ -28,20 +28,9 @@ import { BusinessStatusBadge } from "@/components/shared/BusinessStatusBadge";
 import { CollectionSummary } from "@/components/shared/CollectionSummary";
 import { AnnualPaymentReportModal } from "@/components/garbage-fees/AnnualPaymentReportModal";
 
-import {
-  MOCK_BUSINESSES,
-  BUSINESS_TYPES,
-  type Business,
-} from "../business/mockData";
-
-import {
-  INITIAL_PAYMENT_RECORDS,
-  AVAILABLE_PAYMENT_YEARS,
-  DEFAULT_PAYMENT_YEAR,
-  getEstablishedFee,
-  type PaymentRecord,
-} from "../payment/mockData";
+import { BUSINESS_TYPES } from "../business/mockData";
 import { fetchAnnualRecords } from "@/services/garbageFeeService";
+import { getColomboYear, sanitizeTelHref } from "@/lib/garbageFeeUtils";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -88,73 +77,6 @@ function formatDate(iso?: string): string {
     day: "2-digit",
     month: "short",
     year: "numeric",
-  });
-}
-
-/**
- * Builds annual records for all eligible businesses in the given year.
- * Matches with existing payment records or generates an unpaid fee obligation.
- */
-function buildAnnualRecords(
-  businesses: Business[],
-  payments: PaymentRecord[],
-  selectedYear: number
-): AnnualRecordItem[] {
-  // A business is eligible for selectedYear if registered on or before that year,
-  // or if there is an explicit payment record for that year.
-  const eligibleBusinesses = businesses.filter((b) => {
-    const regYear = new Date(b.createdAt).getFullYear();
-    const hasRecordInYear = payments.some(
-      (p) => p.businessId === b.id && p.feeYear === selectedYear
-    );
-    return regYear <= selectedYear || hasRecordInYear;
-  });
-
-  return eligibleBusinesses.map((b) => {
-    const payment = payments.find(
-      (p) => p.businessId === b.id && p.feeYear === selectedYear
-    );
-
-    if (payment) {
-      return {
-        businessId: b.id,
-        registrationNumber: b.registrationNumber,
-        businessName: b.businessName,
-        ownerName: b.ownerName,
-        ownerIdNumber: b.ownerIdNumber,
-        address: b.address,
-        contactNumber: b.contactNumber,
-        businessType: b.businessType,
-        categorySinhalaName: b.categorySinhalaName,
-        feeYear: selectedYear,
-        amount: payment.amount,
-        paymentStatus: payment.status,
-        paymentDate: payment.paymentDate,
-        businessStatus: b.status,
-        receiptNumber: payment.receiptNumber,
-        notes: payment.notes,
-      };
-    }
-
-    // Default to unpaid obligation with the council established fee
-    return {
-      businessId: b.id,
-      registrationNumber: b.registrationNumber,
-      businessName: b.businessName,
-      ownerName: b.ownerName,
-      ownerIdNumber: b.ownerIdNumber,
-      address: b.address,
-      contactNumber: b.contactNumber,
-      businessType: b.businessType,
-      categorySinhalaName: b.categorySinhalaName,
-      feeYear: selectedYear,
-      amount: getEstablishedFee(b.id),
-      paymentStatus: "unpaid",
-      paymentDate: undefined,
-      businessStatus: b.status,
-      receiptNumber: undefined,
-      notes: undefined,
-    };
   });
 }
 
@@ -341,7 +263,7 @@ function ViewAnnualRecordModal({
             <span className="text-[#8a5a58] font-medium shrink-0">Contact Number</span>
             <span className="font-mono">
               {record.contactNumber ? (
-                <a href={`tel:${record.contactNumber}`} className="text-[#5a0000] hover:underline">
+                <a href={sanitizeTelHref(record.contactNumber)} className="text-[#5a0000] hover:underline">
                   {record.contactNumber}
                 </a>
               ) : (
@@ -421,7 +343,8 @@ function ViewAnnualRecordModal({
 // ─────────────────────────────────────────────────────────────────────────────
 export default function AnnualPaymentRecordsPage() {
   // ── State ─────────────────────────────────────────────────────────────────
-  const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_PAYMENT_YEAR);
+  const [selectedYear, setSelectedYear] = useState<number>(getColomboYear());
+  const [availableYears, setAvailableYears] = useState<number[]>([getColomboYear()]);
   const [search, setSearch] = useState("");
   const [paymentStatusFilter, setPaymentStatusFilter] = useState<"all" | "paid" | "unpaid">("all");
   const [businessTypeFilter, setBusinessTypeFilter] = useState<string>("all");
@@ -429,28 +352,40 @@ export default function AnnualPaymentRecordsPage() {
   const [page, setPage] = useState(1);
   const [selectedRecord, setSelectedRecord] = useState<AnnualRecordItem | null>(null);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
-  const [apiRecords, setApiRecords] = useState<AnnualRecordItem[] | null>(null);
+  const [apiRecords, setApiRecords] = useState<AnnualRecordItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Sync with backend API
+  // Sync strictly with live backend API (clear stale year data first)
   useEffect(() => {
     let active = true;
-    fetchAnnualRecords(selectedYear).then((res) => {
-      if (active && res && res.records && res.records.length > 0) {
-        setApiRecords(res.records);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      setLoading(true);
+      setErrorMsg(null);
+      setApiRecords([]);
+      fetchAnnualRecords(selectedYear, { limit: 2000 })
+        .then((res) => {
+          if (!active) return;
+          setApiRecords((res.records ?? []) as AnnualRecordItem[]);
+          setAvailableYears(res.availableYears?.length ? res.availableYears : [selectedYear]);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setApiRecords([]);
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load annual records.");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
   }, [selectedYear]);
 
-  // ── Build all eligible annual records for selected year ───────────────────
-  const annualRecords = useMemo(() => {
-    if (apiRecords && apiRecords.length > 0) {
-      return apiRecords;
-    }
-    return buildAnnualRecords(MOCK_BUSINESSES, INITIAL_PAYMENT_RECORDS, selectedYear);
-  }, [selectedYear, apiRecords]);
+  const AVAILABLE_PAYMENT_YEARS = availableYears;
+  const annualRecords = apiRecords;
 
   // ── Summary statistics for the selected year ──────────────────────────────
   const stats = useMemo(() => {
@@ -476,7 +411,9 @@ export default function AnnualPaymentRecordsPage() {
         !q ||
         r.businessName.toLowerCase().includes(q) ||
         r.ownerName.toLowerCase().includes(q) ||
-        r.registrationNumber.toLowerCase().includes(q);
+        r.registrationNumber.toLowerCase().includes(q) ||
+        (r.ownerIdNumber && r.ownerIdNumber.toLowerCase().includes(q)) ||
+        (r.receiptNumber && r.receiptNumber.toLowerCase().includes(q));
 
       const matchesPaymentStatus =
         paymentStatusFilter === "all" || r.paymentStatus === paymentStatusFilter;
@@ -932,11 +869,11 @@ export default function AnnualPaymentRecordsPage() {
         {/* Footer Note */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying municipal annual assessment records for FY {selectedYear}. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/annual-records?year={selectedYear}
-            </code>{" "}
-            when the backend integration is available.
+            {loading
+              ? `Loading FY ${selectedYear} annual records...`
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : `Showing live FY ${selectedYear} records from /api/v1/garbage-fees/annual.`}
           </p>
         </div>
       </section>
