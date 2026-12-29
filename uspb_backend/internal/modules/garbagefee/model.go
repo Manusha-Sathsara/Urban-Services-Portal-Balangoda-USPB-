@@ -39,19 +39,19 @@ type Business struct {
 
 // PaymentRecord represents an annual garbage collection fee assessment or payment
 type PaymentRecord struct {
-	ID                 string     `db:"id" json:"id"`
-	BusinessID         string     `db:"business_id" json:"businessId"`
-	BusinessName       string     `db:"business_name" json:"businessName"`
-	RegistrationNumber string     `db:"registration_number" json:"registrationNumber"`
-	BusinessType       string     `db:"business_type" json:"businessType"`
-	FeeYear            int        `db:"fee_year" json:"feeYear"`
-	Amount             float64    `db:"amount" json:"amount"`
-	Status             string     `db:"status" json:"status"` // "paid" or "unpaid"
-	PaymentDate        *string    `db:"payment_date" json:"paymentDate,omitempty"`
-	ReceiptNumber      *string    `db:"receipt_number" json:"receiptNumber,omitempty"`
-	Notes              *string    `db:"notes" json:"notes,omitempty"`
-	CreatedAt          time.Time  `db:"created_at" json:"createdAt"`
-	UpdatedAt          time.Time  `db:"updated_at" json:"updatedAt"`
+	ID                 string    `db:"id" json:"id"`
+	BusinessID         string    `db:"business_id" json:"businessId"`
+	BusinessName       string    `db:"business_name" json:"businessName"`
+	RegistrationNumber string    `db:"registration_number" json:"registrationNumber"`
+	BusinessType       string    `db:"business_type" json:"businessType"`
+	FeeYear            int       `db:"fee_year" json:"feeYear"`
+	Amount             float64   `db:"amount" json:"amount"`
+	Status             string    `db:"status" json:"status"` // "paid" or "unpaid"
+	PaymentDate        *string   `db:"payment_date" json:"paymentDate,omitempty"`
+	ReceiptNumber      *string   `db:"receipt_number" json:"receiptNumber,omitempty"`
+	Notes              *string   `db:"notes" json:"notes,omitempty"`
+	CreatedAt          time.Time `db:"created_at" json:"createdAt"`
+	UpdatedAt          time.Time `db:"updated_at" json:"updatedAt"`
 }
 
 // BusinessCategory represents official gazetted business categories
@@ -142,7 +142,7 @@ type CreateBusinessRequest struct {
 	Ward                string   `json:"ward"`
 	Address             string   `json:"address"`
 	ContactNumber       string   `json:"contactNumber"`
-	Status              string   `json:"status"` // defaults to "active"
+	Status              string   `json:"status"`  // defaults to "active"
 	FeeYear             *int     `json:"feeYear"` // optional year to register initial assessment for
 }
 
@@ -164,13 +164,13 @@ type UpdateBusinessRequest struct {
 
 // CreatePaymentRequest represents request payload to record a payment
 type CreatePaymentRequest struct {
-	BusinessID    string   `json:"businessId"`
-	FeeYear       int      `json:"feeYear"`
-	Amount        float64  `json:"amount"`
-	Status        string   `json:"status"` // "paid" or "unpaid"
-	PaymentDate   *string  `json:"paymentDate"`
-	ReceiptNumber *string  `json:"receiptNumber"`
-	Notes         *string  `json:"notes"`
+	BusinessID    string  `json:"businessId"`
+	FeeYear       int     `json:"feeYear"`
+	Amount        float64 `json:"amount"`
+	Status        string  `json:"status"` // "paid" or "unpaid"
+	PaymentDate   *string `json:"paymentDate"`
+	ReceiptNumber *string `json:"receiptNumber"`
+	Notes         *string `json:"notes"`
 }
 
 // UpdatePaymentRequest represents request payload to update an existing payment

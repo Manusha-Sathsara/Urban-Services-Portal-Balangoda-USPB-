@@ -1,0 +1,33 @@
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Allow up to 510 MiB for encrypted backup archive uploads.
+	handle /api/v1/admin/backups/upload {
+		request_body {
+			max_size 510MiB
+		}
+		reverse_proxy backend:8080
+	}
+
+	# Cap all other API endpoints at 4 MB.
+	handle /api/* {
+		request_body {
+			max_size 4MB
+		}
+		reverse_proxy backend:8080
+	}
+
+	# Caddy automatically forwards X-Forwarded-For, X-Forwarded-Proto, and Host.
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

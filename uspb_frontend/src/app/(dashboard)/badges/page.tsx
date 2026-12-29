@@ -315,8 +315,11 @@ function SupervisorBadgeManagement() {
   }, []);
 
   useEffect(() => {
-    fetchStats();
-    fetchFilterOptions();
+    const id = window.setTimeout(() => {
+      void fetchStats();
+      void fetchFilterOptions();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [fetchStats, fetchFilterOptions]);
 
   // Fetch Badges
@@ -342,7 +345,10 @@ function SupervisorBadgeManagement() {
   }, [badgeSearch, badgeStatusFilter, badgeCurrentPage]);
 
   useEffect(() => {
-    fetchBadges();
+    const id = window.setTimeout(() => {
+      void fetchBadges();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [fetchBadges]);
 
   // Fetch Eligibility
@@ -372,7 +378,10 @@ function SupervisorBadgeManagement() {
 
   useEffect(() => {
     if (activeTab === "eligibility") {
-      fetchEligibility();
+      const id = window.setTimeout(() => {
+        void fetchEligibility();
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [activeTab, fetchEligibility]);
 
@@ -404,7 +413,10 @@ function SupervisorBadgeManagement() {
 
   useEffect(() => {
     if (activeTab === "awards") {
-      fetchAwards();
+      const id = window.setTimeout(() => {
+        void fetchAwards();
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [activeTab, fetchAwards]);
 

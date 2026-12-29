@@ -22,19 +22,27 @@ export function BadgeThresholdHistoryModal({
 
   useEffect(() => {
     if (isOpen && badge) {
-      setIsLoading(true);
-      setError(null);
-      badgeService
-        .getThresholdHistory(badge.id)
-        .then((records) => {
-          setHistory(records);
-        })
-        .catch((err) => {
-          setError(err instanceof Error ? err.message : "Failed to load threshold history");
-        })
-        .finally(() => {
-          setIsLoading(false);
-        });
+      let active = true;
+      const id = window.setTimeout(() => {
+        if (!active) return;
+        setIsLoading(true);
+        setError(null);
+        badgeService
+          .getThresholdHistory(badge.id)
+          .then((records) => {
+            if (active) setHistory(records);
+          })
+          .catch((err) => {
+            if (active) setError(err instanceof Error ? err.message : "Failed to load threshold history");
+          })
+          .finally(() => {
+            if (active) setIsLoading(false);
+          });
+      }, 0);
+      return () => {
+        active = false;
+        window.clearTimeout(id);
+      };
     }
   }, [isOpen, badge]);
 

@@ -158,12 +158,12 @@ type PointTransaction struct {
 }
 
 type SchoolDashboardSummary struct {
-	TotalStudents      int     `json:"total_students"`
-	ActiveStudents     int     `json:"active_students"`
-	EligibleStudents   int     `json:"eligible_students"`
-	TotalAvailablePts  float64 `json:"total_available_points"`
-	TotalPayoutsLKR    float64 `json:"total_payouts_lkr"`
-	TotalCollections   int     `json:"total_collections"`
+	TotalStudents     int     `json:"total_students"`
+	ActiveStudents    int     `json:"active_students"`
+	EligibleStudents  int     `json:"eligible_students"`
+	TotalAvailablePts float64 `json:"total_available_points"`
+	TotalPayoutsLKR   float64 `json:"total_payouts_lkr"`
+	TotalCollections  int     `json:"total_collections"`
 }
 
 type SchoolClass struct {

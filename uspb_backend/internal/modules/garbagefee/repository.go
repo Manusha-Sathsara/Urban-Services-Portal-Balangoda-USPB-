@@ -35,21 +35,35 @@ type Repository interface {
 	GetNextReceiptNumber(year int) (string, error)
 }
 
-// NewRepository creates a new repository instance.
+// NewRepository creates a new repository instance using development defaults.
 // If db is not nil and reachable, it returns a PostgreSQL repository (auto-creating tables if needed).
 // Otherwise it falls back to a thread-safe in-memory repository pre-seeded with Balangoda municipal data.
 func NewRepository(db *sqlx.DB) Repository {
+	repo, _ := NewRepositoryWithEnv(db, "development")
+	return repo
+}
+
+// NewRepositoryWithEnv creates a new repository instance with environment-aware failure handling.
+// When appEnv is "production", it returns an error if db is nil or schema initialization fails,
+// and it skips seeding demo data. In non-production environments it falls back to an in-memory store.
+func NewRepositoryWithEnv(db *sqlx.DB, appEnv string) (Repository, error) {
+	isProd := appEnv == "production"
 	if db != nil {
 		repo := &sqlxRepository{db: db}
-		if err := repo.initSchema(); err == nil {
+		if err := repo.initSchema(isProd); err == nil {
 			log.Println("[INFO] GarbageFee: PostgreSQL repository initialized with schema check")
-			return repo
+			return repo, nil
 		} else {
+			if isProd {
+				return nil, fmt.Errorf("garbagefee: postgresql schema initialization failed in production: %w", err)
+			}
 			log.Printf("[WARN] GarbageFee: PostgreSQL schema check failed (%v), falling back to in-memory store", err)
 		}
+	} else if isProd {
+		return nil, fmt.Errorf("garbagefee: database connection is required in production")
 	}
 	log.Println("[INFO] GarbageFee: Using resilient in-memory repository pre-seeded with Balangoda data")
-	return newMemoryRepository()
+	return newMemoryRepository(), nil
 }
 
 // =============================================================================
@@ -60,7 +74,7 @@ type sqlxRepository struct {
 	db *sqlx.DB
 }
 
-func (r *sqlxRepository) initSchema() error {
+func (r *sqlxRepository) initSchema(skipSeed bool) error {
 	schema := `
 	CREATE TABLE IF NOT EXISTS businesses (
 		id VARCHAR(100) PRIMARY KEY,
@@ -107,10 +121,12 @@ func (r *sqlxRepository) initSchema() error {
 		return err
 	}
 
-	// Seed if empty
-	var count int
-	if err := r.db.Get(&count, "SELECT COUNT(*) FROM businesses"); err == nil && count == 0 {
-		r.seedInitialData()
+	if !skipSeed {
+		// Seed if empty
+		var count int
+		if err := r.db.Get(&count, "SELECT COUNT(*) FROM businesses"); err == nil && count == 0 {
+			r.seedInitialData()
+		}
 	}
 
 	return nil

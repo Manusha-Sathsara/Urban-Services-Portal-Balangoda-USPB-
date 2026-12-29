@@ -123,7 +123,10 @@ export default function FinancialReportsPage() {
   );
 
   useEffect(() => {
-    loadReport();
+    const id = window.setTimeout(() => {
+      void loadReport();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [loadReport]);
 
   const handleReset = () => {

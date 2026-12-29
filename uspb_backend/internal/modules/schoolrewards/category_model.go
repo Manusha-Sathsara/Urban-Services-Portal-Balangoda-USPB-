@@ -25,14 +25,14 @@ type WasteCategory struct {
 
 // CategoryRateHistory records point rate revisions across time
 type CategoryRateHistory struct {
-	ID             int        `db:"id" json:"id"`
-	CategoryID     int        `db:"category_id" json:"category_id"`
-	PointsPerUnit  float64    `db:"points_per_unit" json:"points_per_unit"`
-	EffectiveFrom  time.Time  `db:"effective_from" json:"effective_from"`
-	EffectiveTo    *time.Time `db:"effective_to" json:"effective_to"`
-	Reason         string     `db:"reason" json:"reason"`
-	ChangedBy      string     `db:"changed_by" json:"changed_by"`
-	CreatedAt      time.Time  `db:"created_at" json:"created_at"`
+	ID            int        `db:"id" json:"id"`
+	CategoryID    int        `db:"category_id" json:"category_id"`
+	PointsPerUnit float64    `db:"points_per_unit" json:"points_per_unit"`
+	EffectiveFrom time.Time  `db:"effective_from" json:"effective_from"`
+	EffectiveTo   *time.Time `db:"effective_to" json:"effective_to"`
+	Reason        string     `db:"reason" json:"reason"`
+	ChangedBy     string     `db:"changed_by" json:"changed_by"`
+	CreatedAt     time.Time  `db:"created_at" json:"created_at"`
 }
 
 // CreateCategoryRequest contains payload fields for creating a new waste category

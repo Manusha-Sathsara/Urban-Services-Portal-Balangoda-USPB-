@@ -602,4 +602,192 @@ export interface FinancialTrendsResult {
   total_points_redeemed: number;
 }
 
+// ==========================================
+// BACKUPS & SYSTEM HEALTH MODULE TYPES
+// ==========================================
+
+export type BackupTriggerType =
+  | "SCHEDULED"
+  | "MANUAL"
+  | "PRE_RESTORE"
+  | "PRE_DEPLOY"
+  | "UPLOADED";
+
+export type BackupStatus = "RUNNING" | "VERIFIED" | "FAILED" | "RESTORED";
+
+export type OffsiteStatus =
+  | "DISABLED"
+  | "PENDING"
+  | "SYNCED"
+  | "FAILED"
+  | "DELETED";
+
+export type HealthSeverity = "CRITICAL" | "WARNING" | "INFO";
+
+export type BackupDownloadFormat = "encrypted" | "decrypted";
+
+export interface BackupSettings {
+  id: number;
+  schedule_enabled: boolean;
+  cron_expr: string;
+  daily_keep: number;
+  weekly_keep: number;
+  monthly_keep: number;
+  min_keep: number;
+  offsite_enabled: boolean;
+  alert_email_enabled: boolean;
+  alert_stale_hours: number;
+  last_alert_sent_at?: string | null;
+  last_alert_key: string;
+  updated_by?: number | null;
+  updated_at: string;
+}
+
+export interface UpdateBackupSettingsInput {
+  schedule_enabled?: boolean;
+  cron_expr?: string;
+  daily_keep?: number;
+  weekly_keep?: number;
+  monthly_keep?: number;
+  min_keep?: number;
+  offsite_enabled?: boolean;
+  alert_email_enabled?: boolean;
+  alert_stale_hours?: number;
+}
+
+export interface BackupSettingsStatus {
+  encryption_configured: boolean;
+  key_fingerprint?: string;
+  offsite_configured: boolean;
+  offsite_endpoint_host?: string;
+  offsite_bucket?: string;
+  offsite_prefix?: string;
+  alert_email_configured: boolean;
+  alert_webhook_configured: boolean;
+  pg_dump_available: boolean;
+  pg_restore_available: boolean;
+  max_upload_mb: number;
+  maintenance_active: boolean;
+}
+
+export interface BackupSettingsResponse {
+  settings: BackupSettings;
+  status: BackupSettingsStatus;
+}
+
+export interface BackupRecord {
+  id: string;
+  filename: string;
+  trigger_type: BackupTriggerType;
+  status: BackupStatus;
+  encrypted: boolean;
+  key_fingerprint: string;
+  plain_size_bytes: number;
+  enc_size_bytes: number;
+  plain_sha256: string;
+  enc_sha256: string;
+  includes_files: boolean;
+  pg_version: string;
+  schema_table_count: number;
+  local_present: boolean;
+  offsite_status: OffsiteStatus;
+  offsite_key: string;
+  offsite_attempts: number;
+  last_error: string;
+  verified_at?: string | null;
+  created_by?: number | null;
+  created_at: string;
+  completed_at?: string | null;
+  deleted_at?: string | null;
+}
+
+export interface BackupStorageSummary {
+  total_count: number;
+  local_verified_count: number;
+  local_total_bytes: number;
+  offsite_synced_count: number;
+  offsite_pending_count: number;
+  offsite_failed_count: number;
+  disk_total_bytes: number;
+  disk_used_bytes: number;
+  disk_free_bytes: number;
+  disk_used_percent: number;
+}
+
+export interface BackupListResponse {
+  backups: BackupRecord[];
+  storage: BackupStorageSummary;
+}
+
+export interface HealthWarning {
+  code: string;
+  severity: HealthSeverity;
+  title: string;
+  message: string;
+}
+
+export interface SystemHealthReport {
+  status: "healthy" | "warning" | "critical";
+  db_connected: boolean;
+  db_ping_latency_ms: number;
+  pg_version: string;
+  app_uptime_seconds: number;
+  memory_alloc_bytes: number;
+  memory_sys_bytes: number;
+  disk_total_bytes: number;
+  disk_used_bytes: number;
+  disk_free_bytes: number;
+  disk_used_percent: number;
+  last_verified_backup_at?: string | null;
+  last_backup_age_hours?: number | null;
+  local_verified_count: number;
+  offsite_configured: boolean;
+  offsite_enabled: boolean;
+  offsite_endpoint_host?: string;
+  offsite_bucket?: string;
+  offsite_prefix?: string;
+  offsite_pending_count: number;
+  offsite_failed_count: number;
+  schedule_enabled: boolean;
+  cron_expr: string;
+  next_scheduled_run?: string | null;
+  encryption_configured: boolean;
+  key_fingerprint?: string;
+  pg_dump_available: boolean;
+  pg_restore_available: boolean;
+  alert_email_configured: boolean;
+  alert_webhook_configured: boolean;
+  maintenance_active: boolean;
+  checked_at: string;
+  warnings: HealthWarning[];
+}
+
+export interface BackupCleanupResult {
+  deleted: string[];
+  deleted_count: number;
+  skipped_reason: string;
+}
+
+export interface BackupSyncResult {
+  synced: number;
+  failed: number;
+}
+
+export interface BackupRestoreResult {
+  backup: BackupRecord;
+  files_staging_dir: string;
+}
+
+export interface BackupDownloadInput {
+  password: string;
+  format: BackupDownloadFormat;
+}
+
+export interface BackupRestoreInput {
+  password: string;
+  confirmation: string;
+  acknowledge_downtime: boolean;
+  upgrade_schema: boolean;
+}
+
 

@@ -203,8 +203,8 @@ func (h *LedgerHandler) RecordPayout(c *fiber.Ctx) error {
 		return mapLedgerError(c, err)
 	}
 	return utils.SuccessResponse(c, fiber.StatusCreated, "Reward payout recorded", fiber.Map{
-		"payout":            payout,
-		"remaining_points":  remaining,
+		"payout":           payout,
+		"remaining_points": remaining,
 	})
 }
 
