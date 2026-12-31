@@ -22,7 +22,7 @@ Because `Manusha-Sathsara/Urban-Services-Portal-Balangoda-USPB-` is a **public**
 1. GitHub → **Settings → Branches → Add branch protection rule** for `master` (and `dev`).
 2. Enable **Require a pull request before merging** and **Require status checks to pass before merging**.
 3. Select the backend, frontend, secret-scan, and Docker build checks.
-4. > **Known legacy debt before requiring `lint`:** There are currently **21 pre-existing ESLint errors** (and 29 warnings) in older untouched frontend files on `dev` (not introduced by the backup/CI/CD work). Clean those up in a dedicated lint PR before marking the frontend lint job as a mandatory merge blocker.
+4. The 21 legacy ESLint errors were fixed in PR #18 (`8550f18`), so all CI jobs — including `lint` and the `postgres-migrations` RLS/`pg_dump` job — are green and ready for branch protection.
 
 ---
 
@@ -31,7 +31,7 @@ Because `Manusha-Sathsara/Urban-Services-Portal-Balangoda-USPB-` is a **public**
 `deploy/scripts/migrate.sh` applies forward-only `.up.sql` files extracted directly from `/app/migrations/` inside the exact release backend image, tracking applied filenames in `schema_migrations(filename TEXT PRIMARY KEY, applied_at TIMESTAMPTZ)`.
 
 - **Never renumber** already-merged migrations (in particular, keep both `000002_auth_security_and_rls` and `000002_garbage_fee_schema` as-is — they create disjoint tables and apply cleanly in alphabetical order).
-- **Next new migration number:** Start at **`000012_...up.sql`** (pair with `.down.sql` for local dev reference only; production **never** auto-runs `.down.sql`).
+- **Next new migration number:** Start at **`000013_...up.sql`** (`000012_garbage_fee_hardening` is already added; pair with `.down.sql` for local dev reference only; production **never** auto-runs `.down.sql`). CI rejects duplicate prefixes from `000012` onward.
 - **No explicit `BEGIN;`/`COMMIT;`** or `CREATE INDEX CONCURRENTLY` inside `.up.sql` files — `migrate.sh` already wraps each file in a transaction with `ON_ERROR_STOP=1`.
 - **Expand-and-contract rule (critical for rollback safety!):**
   - Container rollbacks revert *code*, not dropped columns.
