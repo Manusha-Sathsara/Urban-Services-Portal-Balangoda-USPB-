@@ -932,7 +932,7 @@ function RecordPaymentDrawerForm({
                   value={form.receiptNumber}
                   onChange={handleInputChange}
                   maxLength={30}
-                  placeholder="e.g. REC-2026-0841 (auto-generated if blank)"
+                  placeholder={`e.g. REC-${form.feeYear}-0001 (auto-generated if blank)`}
                   className={inputCls()}
                 />
               </FormField>
@@ -953,15 +953,16 @@ function RecordPaymentDrawerForm({
           </div>
         </section>
 
-        {/* Live persistence note */}
-        <div className="rounded-lg border border-[#dcc6c4] bg-[#faf4f3] px-4 py-3 text-[11px] text-[#5a0000] leading-relaxed">
-          Payments are saved directly to the Balangoda Urban Council database. Leave Receipt Number blank to auto-assign the next official sequential receipt number.
-        </div>
+        {/* Short receipt hint */}
+        <p className="text-[11px] text-[#8a5a58]">
+          Leave Receipt Number blank to auto-assign the next official sequential number.
+        </p>
       </form>
 
       {/* Pinned Duplicate-Year Recovery Notice (Always Visible Above Footer) */}
       {!isEditMode && existingMatch && (
         <div
+          id="existing-match-alert"
           role="alert"
           aria-live="assertive"
           className={`shrink-0 mx-6 mb-3 rounded-lg border p-3.5 text-xs leading-relaxed flex items-start gap-2.5 ${
@@ -1039,8 +1040,9 @@ function RecordPaymentDrawerForm({
         <button
           type="submit"
           form="record-payment-form"
-          disabled={submitting}
-          className="btn-hover-fx inline-flex items-center gap-2 px-5 py-2 rounded bg-[#800000] text-sm font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+          disabled={submitting || (!isEditMode && Boolean(existingMatch))}
+          aria-describedby={!isEditMode && existingMatch ? "existing-match-alert" : undefined}
+          className="btn-hover-fx inline-flex items-center gap-2 px-5 py-2 rounded bg-[#800000] text-sm font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {submitting ? (
             <>
@@ -1050,6 +1052,8 @@ function RecordPaymentDrawerForm({
               />
               Saving…
             </>
+          ) : !isEditMode && existingMatch ? (
+            "Use Existing Record Above"
           ) : (
             <>
               <Save className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
