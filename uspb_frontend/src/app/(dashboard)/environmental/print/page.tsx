@@ -7,19 +7,15 @@ import {
   AlertCircle,
   AlertTriangle,
   ArrowLeft,
+  Eye,
+  EyeOff,
   FileCheck2,
   Printer,
   RotateCcw,
-  Trash2,
   Upload,
 } from "lucide-react";
-import {
-  CleanGazetteCertificate,
-  getAutoFitFontPt,
-  getDisplayValues,
-} from "@/components/envcert/CleanGazetteCertificate";
 import { extractApiError } from "@/lib/garbageFeeUtils";
-import { isMissingSinhalaPrintFields } from "@/lib/sinhalaUtils";
+import { formatGazetteDate, isMissingSinhalaPrintFields } from "@/lib/sinhalaUtils";
 import {
   clearCertificateTemplate,
   loadSavedCertificateTemplate,
@@ -28,9 +24,8 @@ import {
 import envCertService from "@/services/envCertService";
 import { EnvironmentalCert } from "@/types";
 
-type PrintMode = "full_clean" | "custom_scan" | "overlay_only";
-
-const OFFSET_STORAGE_KEY = "uspb_envcert_print_offset_v1";
+const DEFAULT_TEMPLATE_URL = "/images/env-cert-template.jpg";
+const OFFSET_STORAGE_KEY = "uspb_envcert_print_offset_v2";
 
 interface PrintOffset {
   xMm: number;
@@ -93,6 +88,22 @@ function writeOffset(next: PrintOffset): void {
   offsetListeners.forEach((cb) => cb());
 }
 
+/**
+ * Scales overlay font size down smoothly for long Sinhala strings so text fits
+ * cleanly inside the pre-printed dotted blanks without colliding with printed labels.
+ */
+function getAutoFitFontPt(
+  text: string,
+  basePt: number,
+  minPt: number,
+  softMaxChars: number
+): number {
+  const len = text.trim().length;
+  if (len <= softMaxChars) return basePt;
+  const ratio = softMaxChars / len;
+  return Math.max(minPt, Number((basePt * Math.max(ratio, 0.72)).toFixed(2)));
+}
+
 function parsePositiveId(raw: string | null): number | null {
   if (!raw) return null;
   if (!/^\d+$/.test(raw.trim())) return null;
@@ -112,25 +123,24 @@ function PrintEngineContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Default to printing the FULL clean official certificate (no missing background, no re-upload).
-  const [printMode, setPrintMode] = useState<PrintMode>("full_clean");
+  const [showPreviewBg, setShowPreviewBg] = useState(true);
   const [showConditions, setShowConditions] = useState(true);
-  const [printBackgroundScan, setPrintBackgroundScan] = useState(true);
   const [printing, setPrinting] = useState(false);
 
   const offset = useSyncExternalStore(subscribeOffset, getOffsetSnapshot, () => DEFAULT_OFFSET);
-  const [templateUrl, setTemplateUrl] = useState<string | null>(null);
-  const [templateName, setTemplateName] = useState<string | null>(null);
+  const [customTemplateUrl, setCustomTemplateUrl] = useState<string | null>(null);
+  const [customTemplateName, setCustomTemplateName] = useState<string | null>(null);
 
-  // Load any previously saved blank certificate scan automatically from IndexedDB.
+  // Automatically load any custom uploaded scan from IndexedDB; otherwise fall back to
+  // the bundled official blank letter preview image (/images/env-cert-template.jpg).
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
     loadSavedCertificateTemplate().then((saved) => {
       if (!active || !saved) return;
       objectUrl = URL.createObjectURL(saved.blob);
-      setTemplateUrl(objectUrl);
-      setTemplateName(saved.name);
+      setCustomTemplateUrl(objectUrl);
+      setCustomTemplateName(saved.name);
     });
     return () => {
       active = false;
@@ -212,20 +222,20 @@ function PrintEngineContent() {
     }
     setError(null);
     await saveCertificateTemplate(file);
-    if (templateUrl) URL.revokeObjectURL(templateUrl);
-    setTemplateUrl(URL.createObjectURL(file));
-    setTemplateName(file.name);
-    setPrintMode("custom_scan");
+    if (customTemplateUrl) URL.revokeObjectURL(customTemplateUrl);
+    setCustomTemplateUrl(URL.createObjectURL(file));
+    setCustomTemplateName(file.name);
+    setShowPreviewBg(true);
   };
 
-  const handleTemplateRemove = async () => {
+  const handleTemplateReset = async () => {
     await clearCertificateTemplate();
-    if (templateUrl) URL.revokeObjectURL(templateUrl);
-    setTemplateUrl(null);
-    setTemplateName(null);
-    if (printMode === "custom_scan") setPrintMode("full_clean");
+    if (customTemplateUrl) URL.revokeObjectURL(customTemplateUrl);
+    setCustomTemplateUrl(null);
+    setCustomTemplateName(null);
   };
 
+  const activePreviewUrl = customTemplateUrl || DEFAULT_TEMPLATE_URL;
   const missingDataWarnings = certs.filter(
     (c) => !c.issued_date || !c.expiry_date || isMissingSinhalaPrintFields(c)
   );
@@ -244,12 +254,12 @@ function PrintEngineContent() {
               Back to Environmental Certificates
             </Link>
             <h1 className="mt-1 text-2xl font-bold text-[#5a0000]">
-              Certificate Print &amp; PDF Generator
+              Certificate Print Overlay
             </h1>
             <p className="text-xs text-[#6f5a58]">
               {selectedId
-                ? `Printing ${certs[0]?.registration_no || `#${selectedId}`} on A4 Portrait.`
-                : `Approved print queue (showing ${certs.length} of ${totalApproved} active certificate(s)).`}
+                ? `Previewing ${certs[0]?.registration_no || `#${selectedId}`} on the official blank letter. Only the filled fields and extra lines print.`
+                : `Approved print queue (showing ${certs.length} of ${totalApproved} active certificate(s)). Only filled fields and extra lines print.`}
             </p>
           </div>
 
@@ -263,50 +273,14 @@ function PrintEngineContent() {
             {printing
               ? "Preparing Sinhala Fonts..."
               : selectedId
-              ? "Print / Save as PDF"
-              : "Print All / Save as PDF"}
+              ? "Print Fields & Clauses"
+              : "Print All Fields & Clauses"}
           </button>
         </div>
 
-        {/* Mode Selector & Controls */}
+        {/* Controls Panel */}
         <div className="rounded-xl border border-[#dcc6c4] bg-white p-4 space-y-3 shadow-2xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setPrintMode("full_clean")}
-              className={`rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors ${
-                printMode === "full_clean"
-                  ? "bg-[#800000] text-white border-[#800000]"
-                  : "bg-[#fcf8f7] text-[#5a0000] border-[#dcc6c4] hover:bg-[#f0e0df]"
-              }`}
-            >
-              Full Clean Certificate (Recommended)
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrintMode("custom_scan")}
-              className={`rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors ${
-                printMode === "custom_scan"
-                  ? "bg-[#800000] text-white border-[#800000]"
-                  : "bg-[#fcf8f7] text-[#5a0000] border-[#dcc6c4] hover:bg-[#f0e0df]"
-              }`}
-            >
-              Saved Blank Scan + Text
-            </button>
-            <button
-              type="button"
-              onClick={() => setPrintMode("overlay_only")}
-              className={`rounded-lg px-3.5 py-2 text-xs font-semibold border transition-colors ${
-                printMode === "overlay_only"
-                  ? "bg-[#800000] text-white border-[#800000]"
-                  : "bg-[#fcf8f7] text-[#5a0000] border-[#dcc6c4] hover:bg-[#f0e0df]"
-              }`}
-            >
-              Text Only (Pre-Printed Paper)
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[#f0e6e5] pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-4">
               <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#5a0000] cursor-pointer">
                 <input
@@ -315,104 +289,105 @@ function PrintEngineContent() {
                   onChange={(e) => setShowConditions(e.target.checked)}
                   className="h-4 w-4 rounded border-[#dcc6c4] accent-[#800000]"
                 />
-                Include Clauses 01 &amp; 02
+                Print Extra Clauses (01 &amp; 02)
               </label>
 
-              {printMode === "custom_scan" && (
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#5a0000] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={printBackgroundScan}
-                    onChange={(e) => setPrintBackgroundScan(e.target.checked)}
-                    className="h-4 w-4 rounded border-[#dcc6c4] accent-[#800000]"
-                  />
-                  Print background scan image
-                </label>
-              )}
-            </div>
-
-            {printMode !== "full_clean" && (
-              <div className="flex flex-wrap items-center gap-3 text-xs text-[#5a0000]">
-                <span className="font-semibold">Offset:</span>
-                <label className="inline-flex items-center gap-1">
-                  X (mm)
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={-15}
-                    max={15}
-                    value={offset.xMm}
-                    onChange={(e) =>
-                      writeOffset({ ...offset, xMm: Number(e.target.value) || 0 })
-                    }
-                    className="w-16 rounded border border-[#dcc6c4] px-1.5 py-1 text-center font-mono text-xs"
-                  />
-                </label>
-                <label className="inline-flex items-center gap-1">
-                  Y (mm)
-                  <input
-                    type="number"
-                    step="0.5"
-                    min={-15}
-                    max={15}
-                    value={offset.yMm}
-                    onChange={(e) =>
-                      writeOffset({ ...offset, yMm: Number(e.target.value) || 0 })
-                    }
-                    className="w-16 rounded border border-[#dcc6c4] px-1.5 py-1 text-center font-mono text-xs"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => writeOffset(DEFAULT_OFFSET)}
-                  className="inline-flex items-center gap-1 rounded border border-[#dcc6c4] px-2 py-1 text-[11px] font-semibold hover:bg-[#f0e0df]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Reset
-                </button>
-              </div>
-            )}
-          </div>
-
-          {printMode === "custom_scan" && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f0e6e5] pt-3 text-xs">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#dcc6c4] bg-[#fcf8f7] px-3 py-1.5 font-semibold text-[#5a0000] hover:bg-[#f0e0df]">
-                  <Upload className="h-3.5 w-3.5" />
-                  {templateUrl ? "Change Blank Scan Image" : "Upload Blank Certificate Scan"}
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    className="sr-only"
-                    onChange={(e) => void handleTemplateUpload(e)}
-                  />
-                </label>
-
-                {templateUrl && (
+              <button
+                type="button"
+                onClick={() => setShowPreviewBg((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#dcc6c4] bg-[#fcf8f7] px-2.5 py-1 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df]"
+              >
+                {showPreviewBg ? (
                   <>
-                    <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                      <FileCheck2 className="h-3.5 w-3.5" />
-                      Auto-saved: {templateName}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleTemplateRemove()}
-                      className="inline-flex items-center gap-1 text-red-700 font-semibold hover:underline"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Remove
-                    </button>
+                    <EyeOff className="h-3.5 w-3.5" /> Hide Preview Letter
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5" /> Show Preview Letter
                   </>
                 )}
-              </div>
-              <span className="text-[11px] text-[#8a5a58]">
-                Saved in this browser so you only upload it once.
-              </span>
+              </button>
             </div>
-          )}
+
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[#5a0000]">
+              <span className="font-semibold">Printer Offset:</span>
+              <label className="inline-flex items-center gap-1">
+                X (mm)
+                <input
+                  type="number"
+                  step="0.5"
+                  min={-15}
+                  max={15}
+                  value={offset.xMm}
+                  onChange={(e) =>
+                    writeOffset({ ...offset, xMm: Number(e.target.value) || 0 })
+                  }
+                  className="w-16 rounded border border-[#dcc6c4] px-1.5 py-1 text-center font-mono text-xs"
+                />
+              </label>
+              <label className="inline-flex items-center gap-1">
+                Y (mm)
+                <input
+                  type="number"
+                  step="0.5"
+                  min={-15}
+                  max={15}
+                  value={offset.yMm}
+                  onChange={(e) =>
+                    writeOffset({ ...offset, yMm: Number(e.target.value) || 0 })
+                  }
+                  className="w-16 rounded border border-[#dcc6c4] px-1.5 py-1 text-center font-mono text-xs"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => writeOffset(DEFAULT_OFFSET)}
+                className="inline-flex items-center gap-1 rounded border border-[#dcc6c4] px-2 py-1 text-[11px] font-semibold hover:bg-[#f0e0df]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#f0e6e5] pt-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#dcc6c4] bg-[#fcf8f7] px-3 py-1.5 font-semibold text-[#5a0000] hover:bg-[#f0e0df]">
+                <Upload className="h-3.5 w-3.5" />
+                Change Preview Image
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  onChange={(e) => void handleTemplateUpload(e)}
+                />
+              </label>
+
+              {customTemplateUrl ? (
+                <>
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                    <FileCheck2 className="h-3.5 w-3.5" />
+                    Custom preview saved: {customTemplateName}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleTemplateReset()}
+                    className="font-semibold text-[#800000] underline"
+                  >
+                    Use Default Letter
+                  </button>
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1 text-[#6f5a58]">
+                  <FileCheck2 className="h-3.5 w-3.5 text-emerald-700" />
+                  Official blank letter loaded automatically (preview only — never prints)
+                </span>
+              )}
+            </div>
+          </div>
 
           <p className="rounded-lg bg-[#fcf8f7] border border-[#f0e6e5] px-3 py-2 text-[11px] text-[#5a3f3d]">
-            <strong>Print Dialog:</strong> Paper: <strong>A4 Portrait</strong> • Scale: <strong>100%</strong> • Margins: <strong>None</strong> • Headers &amp; Footers: <strong>Off</strong>. Choose <strong>Save as PDF</strong> to download a crisp vector PDF directly.
+            <strong>How printing works:</strong> Insert the pre-printed official letter into the printer. When you click <strong>Print</strong>, the background letter is automatically hidden and <strong>only the filled fields and extra Clauses 01 &amp; 02</strong> are printed onto the paper. Print dialog: <strong>A4 Portrait • Scale 100% • Margins None • Headers/Footers Off</strong>.
           </p>
 
           {!selectedId && totalApproved > 25 && (
@@ -447,7 +422,7 @@ function PrintEngineContent() {
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
             <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
             <p>
-              <strong>{missingDataWarnings.length} certificate(s)</strong> have missing Sinhala text or dates. Missing dates remain blank rather than printing &quot;N/A&quot;. Update via{" "}
+              <strong>{missingDataWarnings.length} certificate(s)</strong> have missing Sinhala text or dates. Missing dates stay blank rather than printing &quot;N/A&quot;. Update via{" "}
               <Link href="/environmental?tab=applications" className="font-semibold underline">
                 Applications &amp; Intake
               </Link>
@@ -477,136 +452,133 @@ function PrintEngineContent() {
       ) : (
         <div className="mx-auto max-w-[210mm] space-y-8 print:max-w-none print:space-y-0">
           {certs.map((cert) => {
-            const { business, owner, address, issued, expiry } = getDisplayValues(cert);
-            const partyText = owner ? `${business} (${owner})` : business;
+            const displayAddress = cert.address_si?.trim() || cert.address;
+            const displayBusiness = cert.business_name_si?.trim() || cert.business_name;
+            const displayOwner = cert.owner_name_si?.trim() || cert.owner_name;
+            const partyText = displayOwner ? `${displayBusiness} (${displayOwner})` : displayBusiness;
+            const issued = formatGazetteDate(cert.issued_date);
+            const expiry = formatGazetteDate(cert.expiry_date);
 
-            // Responsive point sizes prevent overflowing onto neighboring Gazette text in overlay mode.
-            const addressPt = getAutoFitFontPt(address, 10, 7.5, 42);
-            const partyPt = getAutoFitFontPt(partyText, 10, 7.5, 48);
+            // Auto-shrink long text smoothly so it fits cleanly inside the dotted blanks.
+            const addressPt = getAutoFitFontPt(displayAddress, 9.5, 7, 36);
+            const partyPt = getAutoFitFontPt(partyText, 9.5, 7, 46);
 
             return (
               <div
                 key={cert.id}
                 className="envcert-print-sheet relative mx-auto h-[296.5mm] w-[210mm] overflow-hidden border border-[#dcc6c4] bg-white shadow-md"
               >
-                {printMode === "full_clean" ? (
-                  <CleanGazetteCertificate cert={cert} showConditions={showConditions} />
-                ) : (
-                  <>
-                    {/* Optional auto-loaded blank scan background (prints when printBackgroundScan is checked!) */}
-                    {printMode === "custom_scan" && templateUrl && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
-                        src={templateUrl}
-                        alt="Saved blank certificate template"
-                        className={`pointer-events-none absolute inset-0 h-full w-full object-fill ${
-                          printBackgroundScan ? "" : "opacity-45 print:hidden"
-                        }`}
-                      />
-                    )}
+                {/* Preview-ONLY official blank letter (ALWAYS hidden when printing!) */}
+                {showPreviewBg && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={activePreviewUrl}
+                    alt="Official blank Environmental Protection License preview"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-fill print:hidden"
+                  />
+                )}
 
-                    {/* Calibrated Overlay Layer (NO ENV-BAL number on top right!) */}
+                {/* Print Layer: ONLY input field texts and extra Clauses 01 & 02 (+ optional 03).
+                    Top-right ENV-BAL reference number is intentionally NOT printed. */}
+                <div
+                  className="relative h-full w-full"
+                  style={{ transform: `translate(${offset.xMm}mm, ${offset.yMm}mm)` }}
+                >
+                  {/* District (blank dotted line before "දිස්ත්‍රික්කයේ") */}
+                  <div
+                    className="envcert-print-font absolute left-[44mm] top-[84.5mm] max-w-[30mm] text-black leading-none"
+                    style={{ fontSize: "9.5pt" }}
+                  >
+                    රත්නපුර
+                  </div>
+
+                  {/* Local Authority (blank dotted line before "ප්‍රාදේශීය සභා") */}
+                  <div
+                    className="envcert-print-font absolute left-[103mm] top-[84.5mm] max-w-[30mm] text-black leading-none"
+                    style={{ fontSize: "9.5pt" }}
+                  >
+                    බළන්ගොඩ
+                  </div>
+
+                  {/* Premises Address (blank dotted line after "බල ප්‍රදේශය තුළ") */}
+                  <div
+                    className="envcert-print-font absolute left-[91mm] top-[91mm] max-w-[86mm] break-words text-black leading-[1.15]"
+                    style={{ fontSize: `${addressPt}pt` }}
+                  >
+                    {displayAddress}
+                  </div>
+
+                  {/* Business Name (Owner Name) (blank dotted line between "පිහිටි" and "වෙත") */}
+                  <div
+                    className="envcert-print-font absolute left-[45mm] top-[96.5mm] max-w-[123mm] break-words font-semibold text-black leading-[1.15]"
+                    style={{ fontSize: `${partyPt}pt` }}
+                  >
+                    {partyText}
+                  </div>
+
+                  {/* Validity Start Date (blank dotted line after "මෙම බලපත්‍රය") */}
+                  <div
+                    className="absolute left-[148mm] top-[142.3mm] max-w-[34mm] font-serif tabular-nums text-black leading-none"
+                    style={{ fontSize: "9.5pt" }}
+                  >
+                    {issued}
+                  </div>
+
+                  {/* Validity End Date (blank dotted line between "සිට" and "දක්වා වලංගු වේ") */}
+                  <div
+                    className="absolute left-[48mm] top-[148.9mm] max-w-[30mm] font-serif tabular-nums text-black leading-none"
+                    style={{ fontSize: "9.5pt" }}
+                  >
+                    {expiry}
+                  </div>
+
+                  {/* Extra Lines (not present on pre-printed blank letter): aligned to printed left/right margins */}
+                  {showConditions && (
                     <div
-                      className="relative h-full w-full"
-                      style={{ transform: `translate(${offset.xMm}mm, ${offset.yMm}mm)` }}
+                      className="envcert-print-font absolute left-[35mm] top-[186mm] w-[146mm] leading-[1.42] text-black"
+                      style={{ fontSize: "8.5pt" }}
                     >
-                      {/* District (before "දිස්ත්‍රික්කයේ") */}
-                      <div
-                        className="envcert-print-font absolute left-[30mm] top-[69mm] max-w-[42mm] text-black leading-tight"
-                        style={{ fontSize: "10pt" }}
-                      >
-                        රත්නපුර
+                      <div className="flex gap-2.5">
+                        <span className="shrink-0">01.</span>
+                        <div>
+                          1.1 මෙම කර්මාන්තයේ ක්‍රියාකාරීත්වය නිසා ජනිත වන ශබ්දය අදාළ ඉඩමේ මායිම් වල දී පෙ.ව. 6.00ත් ප.ව. 6.00ත් අතර සේවා කාලය තුළ ඩෙසිබල් 60 හෝ එයට අඩුවෙන් ද, ප.ව. 6.00ත් පෙ.ව. 6.00ත් අතර සේවා කාලය තුළ ඩෙසිබල් 50 හෝ එයට අඩුවෙන් ද පවත්වාගත යුතුය.
+                        </div>
                       </div>
 
-                      {/* Local Authority (between "දිස්ත්‍රික්කයේ" and "ප්‍රාදේශීය සභා") */}
-                      <div
-                        className="envcert-print-font absolute left-[90mm] top-[69mm] max-w-[50mm] text-black leading-tight"
-                        style={{ fontSize: "10pt" }}
-                      >
-                        බළන්ගොඩ
-                      </div>
-
-                      {/* Premises Address (auto-shrinks + wraps inside dotted line width) */}
-                      <div
-                        className="envcert-print-font absolute left-[82mm] top-[76mm] max-w-[106mm] break-words text-black leading-[1.15]"
-                        style={{ fontSize: `${addressPt}pt` }}
-                      >
-                        {address}
-                      </div>
-
-                      {/* Business Name (Owner Name) (auto-shrinks + wraps) */}
-                      <div
-                        className="envcert-print-font absolute left-[40mm] top-[82mm] max-w-[148mm] break-words font-semibold text-black leading-[1.15]"
-                        style={{ fontSize: `${partyPt}pt` }}
-                      >
-                        {partyText}
-                      </div>
-
-                      {/* Validity Start Date (on "මෙම බලපත්‍රය ......." line) */}
-                      <div
-                        className="absolute left-[131mm] top-[139mm] max-w-[44mm] font-serif tabular-nums text-black leading-none"
-                        style={{ fontSize: "9.5pt" }}
-                      >
-                        {issued}
-                      </div>
-
-                      {/* Validity End Date (on "සිට ....... දක්වා වලංගු වේ" line) */}
-                      <div
-                        className="absolute left-[38mm] top-[146mm] max-w-[46mm] font-serif tabular-nums text-black leading-none"
-                        style={{ fontSize: "9.5pt" }}
-                      >
-                        {expiry}
-                      </div>
-
-                      {/* Gazette Clauses 01 & 02 (+ optional 03) */}
-                      {showConditions && (
-                        <div
-                          className="envcert-print-font absolute left-[18mm] top-[184mm] w-[174mm] leading-[1.35] text-black"
-                          style={{ fontSize: "8.5pt" }}
-                        >
-                          <div className="flex gap-2">
-                            <span>01.</span>
-                            <div>
-                              1.1 මෙම කර්මාන්තයේ ක්‍රියාකාරීත්වය නිසා ජනිත වන ශබ්දය අදාළ ඉඩමේ මායිම් වල දී පෙ.ව. 6.00ත් ප.ව. 6.00ත් අතර සේවා කාලය තුළ ඩෙසිබල් 60 හෝ එයට අඩුවෙන් ද, ප.ව. 6.00ත් පෙ.ව. 6.00ත් අතර සේවා කාලය තුළ ඩෙසිබල් 50 හෝ එයට අඩුවෙන් ද පවත්වාගත යුතුය.
-                            </div>
+                      <div className="mt-3 flex gap-2.5">
+                        <span className="shrink-0">02.</span>
+                        <div>
+                          <div>
+                            මෙම කර්මාන්තයේ ක්‍රියාකාරීත්වයෙන් සහ සේවක සේවිකාවන්ගේ පරිභෝජනයෙන් ජනිත වන සියලුම ඝන අපද්‍රව්‍ය :- (Solid Waste) :-
                           </div>
-
-                          <div className="mt-2.5 flex gap-2">
-                            <span>02.</span>
-                            <div>
-                              <div>
-                                මෙම කර්මාන්තයේ ක්‍රියාකාරීත්වයෙන් සහ සේවක සේවිකාවන්ගේ පරිභෝජනයෙන් ජනිත වන සියලුම ඝන අපද්‍රව්‍ය :- (Solid Waste) :-
-                              </div>
-                              <div className="mt-1 pl-4">
-                                2.1 කිසියම් ජල මාර්ගයකට හෝ ජලාශයකට හෝ ජල මාර්ගයකට/ජලාශයකට එකතුවන ස්ථානයකට බැහැර නොකළ යුතුය.
-                              </div>
-                              <div className="mt-0.5 pl-4">
-                                2.2 කර්මාන්තය පිහිටි භූමියේ විවෘතව ගොඩගසා නොතැබිය යුතුය.
-                              </div>
-                            </div>
+                          <div className="mt-1 pl-4">
+                            2.1 කිසියම් ජල මාර්ගයකට හෝ ජලාශයකට හෝ ජල මාර්ගයකට/ජලාශයකට එකතුවන ස්ථානයකට බැහැර නොකළ යුතුය.
                           </div>
+                          <div className="mt-0.5 pl-4">
+                            2.2 කර්මාන්තය පිහිටි භූමියේ විවෘතව ගොඩගසා නොතැබිය යුතුය.
+                          </div>
+                        </div>
+                      </div>
 
-                          {cert.special_conditions_si?.trim() && (
-                            <div className="mt-2.5 flex gap-2">
-                              <span>03.</span>
-                              <div className="whitespace-pre-line break-words">
-                                {cert.special_conditions_si.trim()}
-                              </div>
-                            </div>
-                          )}
+                      {cert.special_conditions_si?.trim() && (
+                        <div className="mt-3 flex gap-2.5">
+                          <span className="shrink-0">03.</span>
+                          <div className="whitespace-pre-line break-words">
+                            {cert.special_conditions_si.trim()}
+                          </div>
                         </div>
                       )}
-
-                      {/* Approval / Issue Date (bottom-left "දිනය") */}
-                      <div
-                        className="absolute left-[34mm] top-[259mm] max-w-[44mm] font-serif tabular-nums text-black leading-none"
-                        style={{ fontSize: "9.5pt" }}
-                      >
-                        {issued}
-                      </div>
                     </div>
-                  </>
-                )}
+                  )}
+
+                  {/* Approval / Issue Date (blank dotted line after "දිනය :") */}
+                  <div
+                    className="absolute left-[48mm] top-[260.4mm] max-w-[35mm] font-serif tabular-nums text-black leading-none"
+                    style={{ fontSize: "9.5pt" }}
+                  >
+                    {issued}
+                  </div>
+                </div>
               </div>
             );
           })}
