@@ -64,11 +64,8 @@ export interface ServiceConfig {
  *     3. Payment Management
  *     4. Annual Payment Records
  *
- * Note on routes: As confirmed by inspecting the existing project structure,
- * only the Dashboard page (/garbage-fees/dashboard) is currently implemented.
- * Following the strict instruction ("Do not invent route destinations or create
- * new pages as part of this task"), the other three items point to '#' with
- * an informative badge until their respective routes are built.
+ * Note on routes: All four Garbage Fee pages (/garbage-fees/dashboard,
+ * /garbage-fees/business, /garbage-fees/payment, /garbage-fees/annual) are implemented.
  */
 export const GARBAGE_FEES_SERVICE_CONFIG: ServiceConfig = {
   key: "garbage-fees",
@@ -114,13 +111,38 @@ export const ENVIRONMENTAL_SERVICE_CONFIG: ServiceConfig = {
   serviceName: "Environmental Certificate Management",
   serviceSubtitle: "Health Division — Balangoda Urban Council",
   roleTitle: "Environmental Certificate Officer",
-  defaultUserName: "Public Health Inspector (PHI)",
-  navSectionLabel: "Environmental Services",
+  defaultUserName: "Environmental Officer",
+  navSectionLabel: "Environmental Certificates",
   navItems: [
     {
-      name: "Clearances & Certifications",
-      href: "/environmental",
-      icon: "🛡️",
+      name: "Overview",
+      href: "/environmental?tab=overview",
+      icon: "LayoutDashboard",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Applications & Intake",
+      href: "/environmental?tab=applications",
+      icon: "FileText",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Inspections & Approvals",
+      href: "/environmental?tab=inspections",
+      icon: "ClipboardCheck",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Renewals & Expiring",
+      href: "/environmental?tab=renewals",
+      icon: "RefreshCw",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Print Certificate",
+      href: "/environmental/print",
+      icon: "Printer",
+      group: "Printing & Output",
     },
   ],
 };
@@ -185,7 +207,7 @@ export const SCHOOLS_SERVICE_CONFIG: ServiceConfig = {
       group: "Badges & Reports",
     },
     {
-      name: "Financial Reports",
+      name: "Payouts & Reports",
       href: "/financial-reports",
       icon: "FileSpreadsheet",
       roles: ["TEACHER"],
@@ -215,7 +237,7 @@ export const SCHOOLS_SERVICE_CONFIG: ServiceConfig = {
       group: "Council Oversight",
     },
     {
-      name: "Financial Reports",
+      name: "Payouts & Reports",
       href: "/financial-reports",
       icon: "FileSpreadsheet",
       roles: ["GARBAGE_SUPERVISOR"],
@@ -254,6 +276,12 @@ export const ADMIN_SERVICE_CONFIG: ServiceConfig = {
       group: "System & Access",
     },
     {
+      name: "Backups & Health",
+      href: "/admin/backups",
+      icon: "DatabaseBackup",
+      group: "System & Access",
+    },
+    {
       name: "Settings & Security",
       href: "/admin/settings",
       icon: "Settings",
@@ -278,7 +306,7 @@ export const ADMIN_SERVICE_CONFIG: ServiceConfig = {
       group: "School Waste Rewards",
     },
     {
-      name: "Financial Reports",
+      name: "Payouts & Reports",
       href: "/financial-reports",
       icon: "FileSpreadsheet",
       group: "School Waste Rewards",
@@ -314,9 +342,33 @@ export const ADMIN_SERVICE_CONFIG: ServiceConfig = {
       group: "Garbage Fee Management",
     },
     {
-      name: "Clearances & Certifications",
-      href: "/environmental",
+      name: "Overview",
+      href: "/environmental?tab=overview",
       icon: "ShieldCheck",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Applications & Intake",
+      href: "/environmental?tab=applications",
+      icon: "FileText",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Inspections & Approvals",
+      href: "/environmental?tab=inspections",
+      icon: "ClipboardCheck",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Renewals & Expiring",
+      href: "/environmental?tab=renewals",
+      icon: "RefreshCw",
+      group: "Environmental Certificates",
+    },
+    {
+      name: "Print Certificate",
+      href: "/environmental/print",
+      icon: "Printer",
       group: "Environmental Certificates",
     },
   ],

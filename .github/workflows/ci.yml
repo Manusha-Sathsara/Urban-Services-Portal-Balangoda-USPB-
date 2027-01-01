@@ -1,0 +1,194 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, master]
+  push:
+    branches: [dev, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: uspb_backend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: uspb_backend/go.sum
+
+      - name: Check gofmt formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following Go files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run tests with race detector
+        run: go test -race ./...
+
+      - name: Build all packages
+        run: go build ./...
+
+      - name: Check no new duplicate migration prefixes
+        run: |
+          dups="$(ls migrations/*.up.sql | xargs -n1 basename | awk -F_ '$1 >= "000012" {print $1}' | sort | uniq -d)"
+          if [ -n "$dups" ]; then
+            echo "Duplicate migration numeric prefixes found (>= 000012):"
+            echo "$dups"
+            exit 1
+          fi
+
+      - name: Run govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
+  postgres-migrations:
+    name: PostgreSQL Migrations & RLS Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: ci_postgres_password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: uspb_backend/go.sum
+
+      - name: Install postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Bootstrap DB, apply all migrations, test RLS & pg_dump
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+        run: |
+          set -euo pipefail
+          sed "s/CHANGE_ME_STRONG_PASSWORD/ci_app_pass/g; s/CHANGE_ME_STRONG_BACKUP_PASSWORD/ci_backup_pass/g" \
+            uspb_backend/migrations/bootstrap_db.sql > /tmp/bootstrap_ci.sql
+          PGPASSWORD=ci_postgres_password psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f /tmp/bootstrap_ci.sql
+          for f in $(LC_ALL=C ls uspb_backend/migrations/*.up.sql | LC_ALL=C sort); do
+            echo "Applying $f"
+            PGPASSWORD=ci_app_pass psql -U uspb_app -d uspb_auth_db -v ON_ERROR_STOP=1 -f "$f"
+          done
+          PGPASSWORD=ci_backup_pass pg_dump -U uspb_backup -d uspb_auth_db -Fc --no-owner --no-acl -f /tmp/ci_backup.dump
+          test -s /tmp/ci_backup.dump
+          cd uspb_backend
+          TEST_DATABASE_URL="postgres://uspb_app:ci_app_pass@127.0.0.1:5432/uspb_auth_db?sslmode=disable" \
+            go test -race -v -run TestPostgresRLS_Integration ./internal/modules/garbagefee/... ./internal/modules/envcert/...
+
+  frontend:
+    name: Frontend (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: uspb_frontend
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: uspb_frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript type check
+        run: npx tsc --noEmit
+
+      - name: Build production bundle
+        env:
+          NEXT_PUBLIC_API_BASE_URL: /api/v1
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+      - name: Audit dependencies (high+)
+        run: npm audit --audit-level=high
+
+  secret-scan:
+    name: Secret Scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout repository (full history)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  docker-build:
+    name: Docker Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./uspb_backend
+          file: ./uspb_backend/Dockerfile
+          push: false
+          tags: uspb-backend:ci
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build frontend image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./uspb_frontend
+          file: ./uspb_frontend/Dockerfile
+          push: false
+          build-args: |
+            NEXT_PUBLIC_API_BASE_URL=/api/v1
+          tags: uspb-frontend:ci
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend

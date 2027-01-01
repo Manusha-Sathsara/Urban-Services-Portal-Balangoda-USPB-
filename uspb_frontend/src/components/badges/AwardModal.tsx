@@ -27,10 +27,13 @@ export function AwardModal({
 
   useEffect(() => {
     if (isOpen) {
-      setAwardDate(new Date().toISOString().slice(0, 10));
-      setNotes("");
-      setPhysicalConfirmed(true);
-      setError(null);
+      const id = window.setTimeout(() => {
+        setAwardDate(new Date().toISOString().slice(0, 10));
+        setNotes("");
+        setPhysicalConfirmed(true);
+        setError(null);
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [isOpen]);
 

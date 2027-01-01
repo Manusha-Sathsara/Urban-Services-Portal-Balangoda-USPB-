@@ -1,12 +1,16 @@
+"use client";
+
 import Link from "next/link";
 import Image from "next/image";
+import { useLanguage } from "@/lib/i18n";
 
 export function LandingFooter() {
+  const { t } = useLanguage();
+
   return (
     <footer className="bg-[#5a0000] text-[#e8cfcf] pt-9 pb-[18px] text-[11px]">
       <div className="max-w-[1180px] mx-auto px-5">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1.2fr_1fr_1fr_1.2fr] gap-[30px]">
-          {/* Brand info */}
           <div>
             <div className="flex items-center gap-3 mb-[14px] text-white font-serif font-bold">
               <div className="relative w-8 h-8 shrink-0">
@@ -18,21 +22,18 @@ export function LandingFooter() {
                 />
               </div>
               <div>
-                Balangoda Urban Council
+                {t.nav.brandSub}
                 <small className="block text-[#fbbf24] font-sans font-normal text-[10px]">
                   Health Division IMS
                 </small>
               </div>
             </div>
-            <p className="text-[11px] leading-relaxed">
-              Providing streamlined public municipal health services, epidemiological tracking, sanitary inspection compliance, and environmental health administration for the citizens of Balangoda.
-            </p>
+            <p className="text-[11px] leading-relaxed">{t.footer.about}</p>
           </div>
 
-          {/* Public Services */}
           <div>
             <h4 className="text-[#fbbf24] font-serif text-[12px] mb-4 tracking-[0.04em] font-bold">
-              PUBLIC SERVICES
+              {t.footer.publicServices}
             </h4>
             <ul className="list-none space-y-3">
               <li>Public Health Inspector (PHI) Inquiries</li>
@@ -43,16 +44,15 @@ export function LandingFooter() {
             </ul>
           </div>
 
-          {/* Civic Governance */}
           <div>
             <h4 className="text-[#fbbf24] font-serif text-[12px] mb-4 tracking-[0.04em] font-bold">
-              CIVIC GOVERNANCE
+              {t.footer.civicGov}
             </h4>
             <ul className="list-none space-y-3">
               <li>Council By-Laws &amp; Health Directives</li>
               <li>
                 <Link href="/rti" className="hover:text-[#fbbf24] transition-colors">
-                  Right to Information (RTI) Officer
+                  {t.footer.rti}
                 </Link>
               </li>
               <li>
@@ -60,7 +60,11 @@ export function LandingFooter() {
                   Ratepayer &amp; Public FAQ
                 </Link>
               </li>
-              <li>Annual Health Division Audit Reports</li>
+              <li>
+                <Link href="/translations-review" className="hover:text-[#fbbf24] transition-colors">
+                  Translation Review (EN / SI)
+                </Link>
+              </li>
               <li>
                 <Link href="/rti" className="hover:text-[#fbbf24] transition-colors">
                   Citizen Charter &amp; Service Standards
@@ -69,10 +73,9 @@ export function LandingFooter() {
             </ul>
           </div>
 
-          {/* Contact */}
           <div>
             <h4 className="text-[#fbbf24] font-serif text-[12px] mb-4 tracking-[0.04em] font-bold">
-              CONTACT HEALTH DIVISION
+              {t.footer.contactHeading}
             </h4>
             <ul className="list-none space-y-3">
               <li>&#9906; Urban Council Complex, Barnes Ratwatte Mawatha, Balangoda 70100, Sri Lanka</li>
@@ -83,23 +86,22 @@ export function LandingFooter() {
           </div>
         </div>
 
-        {/* Bottom copyright row */}
         <div className="flex flex-col sm:flex-row justify-between items-center gap-3 mt-[30px] pt-4 border-t border-white/10 text-[10px]">
           <span>
             &copy; 2026 Balangoda Urban Council, Sabaragamuwa Province, Sri Lanka. All Rights Reserved.
           </span>
           <div className="flex flex-wrap gap-6">
             <Link href="/privacy-policy" className="hover:text-white transition-colors">
-              Privacy Policy
+              {t.footer.privacy}
             </Link>
             <Link href="/terms" className="hover:text-white transition-colors">
-              Terms of Public Service
+              {t.footer.terms}
             </Link>
             <Link href="/accessibility" className="hover:text-white transition-colors">
-              Accessibility Statement
+              {t.footer.accessibility}
             </Link>
             <Link href="/rti" className="hover:text-white transition-colors">
-              RTI &amp; Charter
+              {t.footer.rti}
             </Link>
             <a
               href="https://www.gov.lk"

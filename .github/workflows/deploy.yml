@@ -1,0 +1,234 @@
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      rollback_tag:
+        description: "Optional immutable image tag (git SHA or vX.Y.Z) to deploy/rollback to. Leave empty to build and deploy current master HEAD."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: Resolve Deployment Target
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.meta.outputs.mode }}
+      image_tag: ${{ steps.meta.outputs.image_tag }}
+      platform: ${{ steps.meta.outputs.platform }}
+      cache_scope: ${{ steps.meta.outputs.cache_scope }}
+      ghcr_owner: ${{ steps.meta.outputs.ghcr_owner }}
+    steps:
+      - name: Validate target architecture and image tag
+        id: meta
+        env:
+          INPUT_ROLLBACK_TAG: ${{ github.event.inputs.rollback_tag }}
+          VAR_TARGET_ARCH: ${{ vars.TARGET_ARCH }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          platform="${VAR_TARGET_ARCH:-linux/amd64}"
+          case "$platform" in
+            linux/amd64) cache_scope="amd64" ;;
+            linux/arm64) cache_scope="arm64" ;;
+            *)
+              echo "::error::Unsupported TARGET_ARCH value: '${platform}' (expected linux/amd64 or linux/arm64)"
+              exit 1
+              ;;
+          esac
+
+          ghcr_owner="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$ghcr_owner" =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
+            echo "::error::Invalid repository owner for GHCR: '${ghcr_owner}'"
+            exit 1
+          fi
+
+          if [ -n "$INPUT_ROLLBACK_TAG" ]; then
+            if [[ ! "$INPUT_ROLLBACK_TAG" =~ ^([a-f0-9]{7,40}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "::error::Invalid rollback_tag format (expected 7-40 lowercase hex SHA or vX.Y.Z)"
+              exit 1
+            fi
+            mode="rollback"
+            image_tag="$INPUT_ROLLBACK_TAG"
+          else
+            mode="build"
+            image_tag="${COMMIT_SHA:0:12}"
+            if [[ ! "$image_tag" =~ ^[a-f0-9]{12}$ ]]; then
+              echo "::error::Unexpected commit SHA format"
+              exit 1
+            fi
+          fi
+
+          {
+            echo "mode=${mode}"
+            echo "image_tag=${image_tag}"
+            echo "platform=${platform}"
+            echo "cache_scope=${cache_scope}"
+            echo "ghcr_owner=${ghcr_owner}"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved deploy mode=${mode}, image_tag=${image_tag}, platform=${platform}"
+
+  build-and-push:
+    name: Build & Push Images
+    needs: resolve
+    if: needs.resolve.outputs.mode == 'build'
+    runs-on: ${{ vars.TARGET_ARCH == 'linux/arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./uspb_backend
+          file: ./uspb_backend/Dockerfile
+          platforms: ${{ needs.resolve.outputs.platform }}
+          push: true
+          tags: ghcr.io/${{ needs.resolve.outputs.ghcr_owner }}/uspb-backend:${{ needs.resolve.outputs.image_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=backend-${{ needs.resolve.outputs.cache_scope }}
+          cache-to: type=gha,mode=max,scope=backend-${{ needs.resolve.outputs.cache_scope }}
+
+      - name: Build and push frontend image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./uspb_frontend
+          file: ./uspb_frontend/Dockerfile
+          platforms: ${{ needs.resolve.outputs.platform }}
+          push: true
+          build-args: |
+            NEXT_PUBLIC_API_BASE_URL=/api/v1
+          tags: ghcr.io/${{ needs.resolve.outputs.ghcr_owner }}/uspb-frontend:${{ needs.resolve.outputs.image_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=frontend-${{ needs.resolve.outputs.cache_scope }}
+          cache-to: type=gha,mode=max,scope=frontend-${{ needs.resolve.outputs.cache_scope }}
+
+  deploy:
+    name: Deploy to Production VPS
+    needs: [resolve, build-and-push]
+    if: >-
+      always()
+      && needs.resolve.result == 'success'
+      && (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped')
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync deployment files and execute deploy.sh
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_APP_DIR: ${{ secrets.VPS_APP_DIR }}
+          IMAGE_TAG: ${{ needs.resolve.outputs.image_tag }}
+        run: |
+          set -euo pipefail
+
+          # Validate required secrets and inputs without echoing secret values.
+          : "${VPS_HOST:?VPS_HOST secret is required}"
+          : "${VPS_USER:?VPS_USER secret is required}"
+          : "${VPS_SSH_KEY:?VPS_SSH_KEY secret is required}"
+          : "${VPS_APP_DIR:?VPS_APP_DIR secret is required}"
+          vps_port="${VPS_PORT:-22}"
+
+          if [[ ! "$vps_port" =~ ^[0-9]+$ ]] || [ "$vps_port" -lt 1 ] || [ "$vps_port" -gt 65535 ]; then
+            echo "::error::Invalid VPS_PORT secret (expected integer 1-65535)"
+            exit 1
+          fi
+          if [[ ! "$VPS_HOST" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::Invalid VPS_HOST format"
+            exit 1
+          fi
+          if [[ ! "$VPS_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::Invalid VPS_USER format"
+            exit 1
+          fi
+          if [[ ! "$VPS_APP_DIR" =~ ^/[a-zA-Z0-9._/-]+$ ]]; then
+            echo "::error::Invalid VPS_APP_DIR format (expected absolute POSIX path without spaces)"
+            exit 1
+          fi
+          if [[ ! "$IMAGE_TAG" =~ ^([a-f0-9]{7,40}|v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Invalid IMAGE_TAG format"
+            exit 1
+          fi
+
+          key_file="$(mktemp "${RUNNER_TEMP}/uspb_ssh_key.XXXXXX")"
+          known_hosts_file="$(mktemp "${RUNNER_TEMP}/uspb_known_hosts.XXXXXX")"
+          cleanup() {
+            rm -f "$key_file" "$known_hosts_file"
+          }
+          trap cleanup EXIT
+
+          chmod 600 "$key_file" "$known_hosts_file"
+          printf '%s\n' "$VPS_SSH_KEY" > "$key_file"
+
+          # Note: For stricter MITM resistance, replace ssh-keyscan with a pinned known_hosts secret.
+          ssh-keyscan -T 15 -p "$vps_port" "$VPS_HOST" > "$known_hosts_file" 2>/dev/null
+          if [ ! -s "$known_hosts_file" ]; then
+            echo "::error::Failed to retrieve SSH host key from VPS"
+            exit 1
+          fi
+
+          ssh_opts=(
+            -i "$key_file"
+            -p "$vps_port"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=${known_hosts_file}"
+            -o ConnectTimeout=15
+            -o ServerAliveInterval=15
+            -o ServerAliveCountMax=4
+          )
+          scp_opts=(
+            -i "$key_file"
+            -P "$vps_port"
+            -o BatchMode=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=${known_hosts_file}"
+            -o ConnectTimeout=15
+          )
+          remote="${VPS_USER}@${VPS_HOST}"
+
+          # Ensure target directories exist (never overwrite .env.prod or .current_tag).
+          ssh "${ssh_opts[@]}" "$remote" "mkdir -p '${VPS_APP_DIR}/deploy/scripts'"
+
+          scp "${scp_opts[@]}" docker-compose.prod.yml "${remote}:${VPS_APP_DIR}/docker-compose.prod.yml"
+          scp "${scp_opts[@]}" deploy/Caddyfile deploy/.env.prod.example "${remote}:${VPS_APP_DIR}/deploy/"
+          scp "${scp_opts[@]}" deploy/scripts/*.sh "${remote}:${VPS_APP_DIR}/deploy/scripts/"
+
+          ssh "${ssh_opts[@]}" "$remote" "chmod 0755 '${VPS_APP_DIR}'/deploy/scripts/*.sh && cd '${VPS_APP_DIR}' && bash deploy/scripts/deploy.sh '${IMAGE_TAG}'"

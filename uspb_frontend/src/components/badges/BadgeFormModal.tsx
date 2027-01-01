@@ -34,22 +34,25 @@ export function BadgeFormModal({
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (badgeToEdit) {
-      setName(badgeToEdit.name);
-      setDescription(badgeToEdit.description || "");
-      setIconName(badgeToEdit.icon_name || "Award");
-      setThreshold(badgeToEdit.milestone_threshold.toString());
-      setMetric(badgeToEdit.eligibility_metric);
-      setStatus(badgeToEdit.status);
-    } else {
-      setName("");
-      setDescription("");
-      setIconName("Award");
-      setThreshold("50");
-      setMetric("lifetime_earned");
-      setStatus("active");
-    }
-    setFormErrors({});
+    const id = window.setTimeout(() => {
+      if (badgeToEdit) {
+        setName(badgeToEdit.name);
+        setDescription(badgeToEdit.description || "");
+        setIconName(badgeToEdit.icon_name || "Award");
+        setThreshold(badgeToEdit.milestone_threshold.toString());
+        setMetric(badgeToEdit.eligibility_metric);
+        setStatus(badgeToEdit.status);
+      } else {
+        setName("");
+        setDescription("");
+        setIconName("Award");
+        setThreshold("50");
+        setMetric("lifetime_earned");
+        setStatus("active");
+      }
+      setFormErrors({});
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [badgeToEdit, isOpen]);
 
   if (!isOpen) return null;

@@ -98,16 +98,241 @@ export interface GarbageFeeRecord {
   created_at: string;
 }
 
-export interface EnvironmentalCert {
+// Full Garbage Fee Management Domain Models
+export interface Business {
   id: string;
-  business_name: string;
+  registrationNumber: string;
+  businessName: string;
+  ownerName: string;
+  ownerIdNumber?: string;
+  businessType: string;
+  categorySinhalaName?: string;
+  categoryId?: number;
+  price?: number;
+  ward?: string;
+  address: string;
+  contactNumber: string;
+  status: "active" | "inactive";
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  businessId: string;
+  businessName: string;
+  registrationNumber: string;
+  businessType: string;
+  feeYear: number;
+  amount: number;
+  status: "paid" | "unpaid" | "reversed";
+  paymentDate?: string;
+  receiptNumber?: string;
+  notes?: string;
+  feeOverrideReason?: string;
+  isReversed?: boolean;
+  reversedAt?: string;
+  reversalReason?: string;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface DashboardStats {
+  totalBusinesses: number;
+  paidBusinesses: number;
+  unpaidBusinesses: number;
+  totalCollected: number;
+  totalExpected?: number;
+  collectionRate?: number;
+}
+
+export interface BusinessFeeRecord {
+  id: string;
+  businessId?: string;
+  registrationNumber?: string;
+  businessName: string;
+  ownerName?: string;
+  ownerIdNumber?: string;
+  businessType?: string;
+  categorySinhalaName?: string;
+  categoryId?: number;
+  address?: string;
+  contactNumber?: string;
+  ward: string;
+  feeYear: number;
+  feeAmount: number;
+  status: "paid" | "unpaid" | "overdue" | "reversed";
+  paymentDate?: string;
+  receiptNumber?: string;
+}
+
+export interface AnnualRecordItem {
+  businessId: string;
+  registrationNumber: string;
+  businessName: string;
+  ownerName: string;
+  ownerIdNumber?: string;
+  address: string;
+  contactNumber: string;
+  businessType: string;
+  categorySinhalaName?: string;
+  feeYear: number;
+  amount: number;
+  paymentStatus: "paid" | "unpaid" | "overdue" | "reversed";
+  paymentDate?: string;
+  businessStatus: "active" | "inactive";
+  receiptNumber?: string;
+  notes?: string;
+}
+
+export interface DashboardResponse {
+  year: number;
+  availableYears: number[];
+  stats: DashboardStats;
+  records: BusinessFeeRecord[];
+  total?: number;
+  page?: number;
+  limit?: number;
+  businessTypes: string[];
+}
+
+export interface AnnualRecordsResponse {
+  year: number;
+  availableYears: number[];
+  stats: DashboardStats;
+  records: AnnualRecordItem[];
+  total: number;
+  page?: number;
+  limit?: number;
+}
+
+export type EnvCertStatus =
+  | "PENDING"
+  | "UNDER_INSPECTION"
+  | "APPROVED"
+  | "REJECTED"
+  | "EXPIRED";
+
+export interface EnvironmentalCert {
+  id: number;
   registration_no: string;
-  applicant_name: string;
-  category: string;
-  status: "submitted" | "inspected" | "approved" | "rejected";
-  expiry_date?: string;
+  business_name: string;
+  business_name_si?: string | null;
+  owner_name: string;
+  owner_name_si?: string | null;
+  owner_nic: string;
+  contact_phone: string;
+  contact_email?: string | null;
+  address: string;
+  address_si?: string | null;
+  ward_no?: string | null;
+  business_category: string;
+  business_category_si?: string | null;
+  special_conditions_si?: string | null;
+  status: EnvCertStatus;
+  validity_years: number;
+  issued_date?: string | null;
+  expiry_date?: string | null;
+  inspection_notes?: string | null;
+  inspection_date?: string | null;
+  inspected_by?: number | null;
+  rejection_reason?: string | null;
+  renewal_count: number;
+  is_renewal_due: boolean;
+  is_expired?: boolean;
+  created_by?: number | null;
+  updated_by?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface EnvCertRenewal {
+  id: number;
+  cert_id: number;
+  certificate_no: string;
+  previous_issued_date?: string | null;
+  previous_expiry_date?: string | null;
+  new_issued_date: string;
+  new_expiry_date: string;
+  validity_years: number;
+  notes?: string | null;
+  renewed_by?: number | null;
+  created_at: string;
+}
+
+export interface EnvCertStats {
+  total_applications: number;
+  pending_count: number;
+  inspecting_count: number;
+  approved_active: number;
+  expiring_soon_count: number;
+  expired_count: number;
+  rejected_count: number;
+}
+
+export interface EnvCertListResponse {
+  records: EnvironmentalCert[];
+  total: number;
+  page: number;
+  limit: number;
+  stats?: EnvCertStats;
+}
+
+export interface EnvCertRenewalListResponse {
+  records: EnvCertRenewal[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface ExpiryCheckResult {
+  expired_count: number;
+  checked_date: string;
+}
+
+export interface CreateEnvCertInput {
+  business_name: string;
+  business_name_si?: string;
+  owner_name: string;
+  owner_name_si?: string;
+  owner_nic: string;
+  contact_phone: string;
+  contact_email?: string;
+  address: string;
+  address_si?: string;
+  ward_no?: string;
+  business_category: string;
+  business_category_si?: string;
+  special_conditions_si?: string;
+  validity_years?: number;
+}
+
+export interface UpdateEnvCertInput {
+  business_name?: string;
+  business_name_si?: string;
+  owner_name?: string;
+  owner_name_si?: string;
+  owner_nic?: string;
+  contact_phone?: string;
+  contact_email?: string;
+  address?: string;
+  address_si?: string;
+  ward_no?: string;
+  business_category?: string;
+  business_category_si?: string;
+  special_conditions_si?: string;
+}
+
+export interface UpdateEnvCertStatusInput {
+  status: EnvCertStatus;
+  inspection_notes?: string;
+  rejection_reason?: string;
+  validity_years?: number;
+}
+
+export interface RenewEnvCertInput {
+  validity_years: number;
+  notes?: string;
 }
 
 export interface SchoolReward {
@@ -504,6 +729,194 @@ export interface FinancialTrendsResult {
   monthly_trends: MonthlyTrendDataPoint[];
   total_cash_payout_lkr: number;
   total_points_redeemed: number;
+}
+
+// ==========================================
+// BACKUPS & SYSTEM HEALTH MODULE TYPES
+// ==========================================
+
+export type BackupTriggerType =
+  | "SCHEDULED"
+  | "MANUAL"
+  | "PRE_RESTORE"
+  | "PRE_DEPLOY"
+  | "UPLOADED";
+
+export type BackupStatus = "RUNNING" | "VERIFIED" | "FAILED" | "RESTORED";
+
+export type OffsiteStatus =
+  | "DISABLED"
+  | "PENDING"
+  | "SYNCED"
+  | "FAILED"
+  | "DELETED";
+
+export type HealthSeverity = "CRITICAL" | "WARNING" | "INFO";
+
+export type BackupDownloadFormat = "encrypted" | "decrypted";
+
+export interface BackupSettings {
+  id: number;
+  schedule_enabled: boolean;
+  cron_expr: string;
+  daily_keep: number;
+  weekly_keep: number;
+  monthly_keep: number;
+  min_keep: number;
+  offsite_enabled: boolean;
+  alert_email_enabled: boolean;
+  alert_stale_hours: number;
+  last_alert_sent_at?: string | null;
+  last_alert_key: string;
+  updated_by?: number | null;
+  updated_at: string;
+}
+
+export interface UpdateBackupSettingsInput {
+  schedule_enabled?: boolean;
+  cron_expr?: string;
+  daily_keep?: number;
+  weekly_keep?: number;
+  monthly_keep?: number;
+  min_keep?: number;
+  offsite_enabled?: boolean;
+  alert_email_enabled?: boolean;
+  alert_stale_hours?: number;
+}
+
+export interface BackupSettingsStatus {
+  encryption_configured: boolean;
+  key_fingerprint?: string;
+  offsite_configured: boolean;
+  offsite_endpoint_host?: string;
+  offsite_bucket?: string;
+  offsite_prefix?: string;
+  alert_email_configured: boolean;
+  alert_webhook_configured: boolean;
+  pg_dump_available: boolean;
+  pg_restore_available: boolean;
+  max_upload_mb: number;
+  maintenance_active: boolean;
+}
+
+export interface BackupSettingsResponse {
+  settings: BackupSettings;
+  status: BackupSettingsStatus;
+}
+
+export interface BackupRecord {
+  id: string;
+  filename: string;
+  trigger_type: BackupTriggerType;
+  status: BackupStatus;
+  encrypted: boolean;
+  key_fingerprint: string;
+  plain_size_bytes: number;
+  enc_size_bytes: number;
+  plain_sha256: string;
+  enc_sha256: string;
+  includes_files: boolean;
+  pg_version: string;
+  schema_table_count: number;
+  local_present: boolean;
+  offsite_status: OffsiteStatus;
+  offsite_key: string;
+  offsite_attempts: number;
+  last_error: string;
+  verified_at?: string | null;
+  created_by?: number | null;
+  created_at: string;
+  completed_at?: string | null;
+  deleted_at?: string | null;
+}
+
+export interface BackupStorageSummary {
+  total_count: number;
+  local_verified_count: number;
+  local_total_bytes: number;
+  offsite_synced_count: number;
+  offsite_pending_count: number;
+  offsite_failed_count: number;
+  disk_total_bytes: number;
+  disk_used_bytes: number;
+  disk_free_bytes: number;
+  disk_used_percent: number;
+}
+
+export interface BackupListResponse {
+  backups: BackupRecord[];
+  storage: BackupStorageSummary;
+}
+
+export interface HealthWarning {
+  code: string;
+  severity: HealthSeverity;
+  title: string;
+  message: string;
+}
+
+export interface SystemHealthReport {
+  status: "healthy" | "warning" | "critical";
+  db_connected: boolean;
+  db_ping_latency_ms: number;
+  pg_version: string;
+  app_uptime_seconds: number;
+  memory_alloc_bytes: number;
+  memory_sys_bytes: number;
+  disk_total_bytes: number;
+  disk_used_bytes: number;
+  disk_free_bytes: number;
+  disk_used_percent: number;
+  last_verified_backup_at?: string | null;
+  last_backup_age_hours?: number | null;
+  local_verified_count: number;
+  offsite_configured: boolean;
+  offsite_enabled: boolean;
+  offsite_endpoint_host?: string;
+  offsite_bucket?: string;
+  offsite_prefix?: string;
+  offsite_pending_count: number;
+  offsite_failed_count: number;
+  schedule_enabled: boolean;
+  cron_expr: string;
+  next_scheduled_run?: string | null;
+  encryption_configured: boolean;
+  key_fingerprint?: string;
+  pg_dump_available: boolean;
+  pg_restore_available: boolean;
+  alert_email_configured: boolean;
+  alert_webhook_configured: boolean;
+  maintenance_active: boolean;
+  checked_at: string;
+  warnings: HealthWarning[];
+}
+
+export interface BackupCleanupResult {
+  deleted: string[];
+  deleted_count: number;
+  skipped_reason: string;
+}
+
+export interface BackupSyncResult {
+  synced: number;
+  failed: number;
+}
+
+export interface BackupRestoreResult {
+  backup: BackupRecord;
+  files_staging_dir: string;
+}
+
+export interface BackupDownloadInput {
+  password: string;
+  format: BackupDownloadFormat;
+}
+
+export interface BackupRestoreInput {
+  password: string;
+  confirmation: string;
+  acknowledge_downtime: boolean;
+  upgrade_schema: boolean;
 }
 
 

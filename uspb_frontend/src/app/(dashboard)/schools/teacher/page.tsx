@@ -449,6 +449,33 @@ function TeacherWorkspaceContent() {
         </div>
       </div>
 
+      {user?.role !== "TEACHER" && (
+        <div className="flex flex-wrap gap-2 border-b border-[#f0e6e5] pb-3">
+          {(
+            [
+              { key: "collect", label: "Record Collection" },
+              { key: "payouts", label: "Redemptions & Payouts" },
+              { key: "history", label: "Collection History" },
+              { key: "classes", label: "Class Management" },
+              { key: "students", label: "Students & Balances" },
+            ] as Array<{ key: TabKey; label: string }>
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setTab(item.key)}
+              className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
+                tab === item.key
+                  ? "bg-[#800000] text-white"
+                  : "border border-[#dcc6c4] bg-white text-[#5a0000] hover:bg-[#f0e0df]"
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`rounded-lg border px-4 py-2.5 text-xs font-medium ${

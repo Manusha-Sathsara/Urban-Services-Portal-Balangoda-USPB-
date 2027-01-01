@@ -4,6 +4,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { getServiceConfig } from "@/lib/serviceConfig";
+import { useAuth } from "@/lib/auth";
 
 export interface HeaderProps {
   serviceName?: string;
@@ -11,11 +12,12 @@ export interface HeaderProps {
 
 export function Header({ serviceName: customServiceName }: HeaderProps) {
   const pathname = usePathname();
-  const config = getServiceConfig(pathname);
+  const { user } = useAuth();
+  const config = getServiceConfig(pathname, user?.role);
   const activeServiceName = customServiceName || config.serviceName;
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#f0e6e5] bg-white px-4 md:px-6 shadow-2xs backdrop-blur transition-all">
+    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#f0e6e5] bg-white px-4 md:px-6 shadow-2xs backdrop-blur transition-all print:hidden">
       <div className="flex items-center gap-3">
         <Link
           href="/"

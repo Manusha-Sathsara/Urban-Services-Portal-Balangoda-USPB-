@@ -25,9 +25,12 @@ export function RateChangeModal({
 
   useEffect(() => {
     if (category) {
-      setNewRate(category.current_points_per_unit.toString());
-      setReason("");
-      setError(null);
+      const id = window.setTimeout(() => {
+        setNewRate(category.current_points_per_unit.toString());
+        setReason("");
+        setError(null);
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [category, isOpen]);
 

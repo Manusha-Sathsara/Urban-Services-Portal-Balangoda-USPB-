@@ -22,19 +22,27 @@ export function RateHistoryModal({
 
   useEffect(() => {
     if (isOpen && category) {
-      setIsLoading(true);
-      setError(null);
-      categoryService
-        .getRateHistory(category.id)
-        .then((records) => {
-          setHistory(records);
-        })
-        .catch((err) => {
-          setError(err instanceof Error ? err.message : "Failed to load rate history");
-        })
-        .finally(() => {
-          setIsLoading(false);
-        });
+      let active = true;
+      const id = window.setTimeout(() => {
+        if (!active) return;
+        setIsLoading(true);
+        setError(null);
+        categoryService
+          .getRateHistory(category.id)
+          .then((records) => {
+            if (active) setHistory(records);
+          })
+          .catch((err) => {
+            if (active) setError(err instanceof Error ? err.message : "Failed to load rate history");
+          })
+          .finally(() => {
+            if (active) setIsLoading(false);
+          });
+      }, 0);
+      return () => {
+        active = false;
+        window.clearTimeout(id);
+      };
     }
   }, [isOpen, category]);
 
