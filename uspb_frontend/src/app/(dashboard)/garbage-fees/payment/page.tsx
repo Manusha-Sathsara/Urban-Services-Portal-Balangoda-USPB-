@@ -21,7 +21,7 @@
  * Components: Reuses StatCard, PaymentStatusBadge from components/shared/.
  */
 
-import { useState, useMemo, useRef, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -223,93 +223,6 @@ function Pagination({
           →
         </button>
       </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// File-Level Component: Row Action Menu
-// ─────────────────────────────────────────────────────────────────────────────
-function ActionMenu({
-  record,
-  onView,
-  onUpdatePayment,
-}: {
-  record: PaymentRecord;
-  onView: (r: PaymentRecord) => void;
-  onUpdatePayment: (r: PaymentRecord) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  return (
-    <div className="relative inline-block text-left" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors"
-        aria-label={`Actions for payment record ${record.id}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-      >
-        <span className="text-lg leading-none">⋯</span>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-[#f0e6e5] bg-white shadow-[0_4px_16px_rgba(90,0,0,0.12)] py-1"
-        >
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              onView(record);
-              setOpen(false);
-            }}
-            className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
-          >
-            <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> View Details
-          </button>
-
-          {record.status === "unpaid" ? (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                onUpdatePayment(record);
-                setOpen(false);
-              }}
-              className="flex w-full items-center gap-2 px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition-colors text-left"
-            >
-              <CreditCard className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Record Payment
-            </button>
-          ) : (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                onUpdatePayment(record);
-                setOpen(false);
-              }}
-              className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
-            >
-              <Pencil className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Update Status
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -1719,13 +1632,40 @@ export default function PaymentManagementPage() {
                       {formatDate(record.paymentDate)}
                     </td>
 
-                    {/* Actions Menu */}
+                    {/* Actions */}
                     <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
-                      <ActionMenu
-                        record={record}
-                        onView={setViewingRecord}
-                        onUpdatePayment={handleOpenEditDrawer}
-                      />
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViewingRecord(record)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
+                          aria-label={`View details for ${record.businessName}`}
+                        >
+                          <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                          <span>View</span>
+                        </button>
+                        {record.status === "unpaid" ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditDrawer(record)}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer"
+                            aria-label={`Mark FY ${record.feeYear} payment as paid for ${record.businessName}`}
+                          >
+                            <CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                            <span>Mark Paid</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditDrawer(record)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
+                            aria-label={`Update FY ${record.feeYear} payment for ${record.businessName}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                            <span>Update</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
