@@ -77,7 +77,7 @@ export function EnvCertDetailDrawer({
             className="inline-flex items-center gap-1.5 rounded-lg border border-[#dcc6c4] bg-white px-3.5 py-2 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df]"
           >
             <Edit3 className="h-3.5 w-3.5" />
-            Edit / Sinhala
+            Edit Details
           </button>
 
           {cert.status === "PENDING" && (
@@ -174,7 +174,7 @@ export function EnvCertDetailDrawer({
             <div>
               <p className="font-semibold">Sinhala print fields are incomplete</p>
               <p className="mt-0.5">
-                The printed certificate uses Sinhala. Add Sinhala business name, owner name, and address via <strong>Edit / Sinhala</strong> before printing (English fallback will be used otherwise).
+                The printed certificate uses Sinhala. Add Sinhala business name, owner name, and address via <strong>Edit Details</strong> before printing (English fallback will be used otherwise).
               </p>
             </div>
           </div>
@@ -429,7 +429,7 @@ export function StatusActionModal({
           <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0 text-amber-600" />
             <span>
-              Tip: Sinhala print fields are blank for this business. You can still approve now and fill them via <strong>Edit / Sinhala</strong> before printing the official certificate.
+              Tip: Sinhala print fields are blank for this business. You can still approve now and fill them via <strong>Edit Details</strong> before printing the official certificate.
             </span>
           </div>
         )}

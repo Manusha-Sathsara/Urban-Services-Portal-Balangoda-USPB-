@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { AlertCircle, Info, Languages, Sparkles, Wand2 } from "lucide-react";
+import { AlertCircle, ChevronDown, Languages, Sparkles, Wand2 } from "lucide-react";
 import { EnvCertDialog } from "@/components/envcert/EnvCertBadges";
 import envCertService, { createIdempotencyKey } from "@/services/envCertService";
 import { extractApiError, isValidPhoneNumber } from "@/lib/garbageFeeUtils";
@@ -16,6 +16,7 @@ import { EnvironmentalCert } from "@/types";
 interface EnvCertFormDrawerProps {
   mode: "create" | "edit";
   initial?: EnvironmentalCert | null;
+  isAdmin?: boolean;
   onClose: () => void;
   onSaved: (cert: EnvironmentalCert) => void;
 }
@@ -23,22 +24,24 @@ interface EnvCertFormDrawerProps {
 function SinhalaHint({
   value,
   onApplyFix,
+  showEnglishTip = false,
 }: {
   value: string;
   onApplyFix: (fixed: string) => void;
+  showEnglishTip?: boolean;
 }) {
   const trimmed = value.trim();
   if (!trimmed) return null;
 
   const zwjCheck = detectBrokenSinhalaZwj(trimmed);
-  const onlyLatin = !hasSinhalaCharacters(trimmed);
+  const onlyLatin = showEnglishTip && !hasSinhalaCharacters(trimmed);
 
   return (
-    <div className="mt-1.5 space-y-1">
+    <div className="mt-1 space-y-1">
       {zwjCheck.hasIssue && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-900">
           <span>
-            Possible broken Sinhala letters detected ({zwjCheck.labels.slice(0, 3).join(", ")}).
+            Possible broken Sinhala letters ({zwjCheck.labels.slice(0, 3).join(", ")}).
           </span>
           <button
             type="button"
@@ -52,29 +55,64 @@ function SinhalaHint({
       )}
       {onlyLatin && (
         <p className="text-[11px] text-amber-700">
-          Tip: No Sinhala characters detected. You can still save English/mixed text, or type in Sinhala for the printed certificate.
+          Tip: Typed in English (allowed). Use Sinhala if you want Sinhala text printed on the certificate.
         </p>
       )}
     </div>
   );
 }
 
+/**
+ * Single unified form for Environmental Certificates.
+ * Officers enter Business Name, Owner Name, and Address ONCE (recommended in Sinhala;
+ * English/mixed text is always allowed). An optional collapsed disclosure preserves or
+ * edits separate English reference names on legacy bilingual records.
+ */
 export function EnvCertFormDrawer({
   mode,
   initial,
+  isAdmin = false,
   onClose,
   onSaved,
 }: EnvCertFormDrawerProps) {
-  const [businessName, setBusinessName] = useState(initial?.business_name || "");
-  const [businessNameSi, setBusinessNameSi] = useState(initial?.business_name_si || "");
-  const [ownerName, setOwnerName] = useState(initial?.owner_name || "");
-  const [ownerNameSi, setOwnerNameSi] = useState(initial?.owner_name_si || "");
+  const isLockedLegalRecord =
+    mode === "edit" &&
+    !isAdmin &&
+    (initial?.status === "APPROVED" || initial?.status === "EXPIRED");
+
+  const hasDistinctEnglish = Boolean(
+    initial &&
+      ((initial.business_name_si && initial.business_name_si !== initial.business_name) ||
+        (initial.owner_name_si && initial.owner_name_si !== initial.owner_name) ||
+        (initial.address_si && initial.address_si !== initial.address))
+  );
+
+  // Primary single fields: prefer existing Sinhala print text so officers never fill two forms.
+  const [businessName, setBusinessName] = useState(
+    initial?.business_name_si?.trim() || initial?.business_name || ""
+  );
+  const [ownerName, setOwnerName] = useState(
+    initial?.owner_name_si?.trim() || initial?.owner_name || ""
+  );
+  const [address, setAddress] = useState(
+    initial?.address_si?.trim() || initial?.address || ""
+  );
+
+  // Optional separate English reference fields (only needed for legacy bilingual records).
+  const [businessNameEn, setBusinessNameEn] = useState(
+    hasDistinctEnglish ? initial?.business_name || "" : ""
+  );
+  const [ownerNameEn, setOwnerNameEn] = useState(
+    hasDistinctEnglish ? initial?.owner_name || "" : ""
+  );
+  const [addressEn, setAddressEn] = useState(
+    hasDistinctEnglish ? initial?.address || "" : ""
+  );
+
   const [ownerNic, setOwnerNic] = useState(initial?.owner_nic || "");
   const [contactPhone, setContactPhone] = useState(initial?.contact_phone || "");
   const [contactEmail, setContactEmail] = useState(initial?.contact_email || "");
   const [wardNo, setWardNo] = useState(initial?.ward_no || "");
-  const [address, setAddress] = useState(initial?.address || "");
-  const [addressSi, setAddressSi] = useState(initial?.address_si || "");
   const [businessCategory, setBusinessCategory] = useState(
     initial?.business_category || ENV_CERT_CATEGORIES[0].en
   );
@@ -85,6 +123,7 @@ export function EnvCertFormDrawer({
     initial?.special_conditions_si || ""
   );
   const [validityYears, setValidityYears] = useState(initial?.validity_years || 1);
+
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<string | null>(null);
@@ -92,8 +131,10 @@ export function EnvCertFormDrawer({
   const handleCategoryChange = (nextCategory: string) => {
     setBusinessCategory(nextCategory);
     const preset = ENV_CERT_CATEGORIES.find((c) => c.en === nextCategory);
-    if (preset && (!businessCategorySi.trim() || ENV_CERT_CATEGORIES.some((c) => c.si === businessCategorySi))) {
+    if (preset) {
       setBusinessCategorySi(preset.si);
+    } else if (hasSinhalaCharacters(nextCategory)) {
+      setBusinessCategorySi(nextCategory);
     }
   };
 
@@ -101,23 +142,23 @@ export function EnvCertFormDrawer({
     e.preventDefault();
     setError(null);
 
-    const bName = businessName.trim();
-    const oName = ownerName.trim();
+    const bMain = businessName.trim();
+    const oMain = ownerName.trim();
+    const aMain = address.trim();
     const nic = ownerNic.trim().toUpperCase();
     const phone = contactPhone.trim();
-    const addr = address.trim();
     const cat = businessCategory.trim();
 
-    if (!bName) {
+    if (!bMain) {
       setError("Enter the business name.");
       return;
     }
-    if (!oName) {
+    if (!oMain) {
       setError("Enter the owner or applicant name.");
       return;
     }
-    if (!/^(\d{9}[VX]|\d{12})$/.test(nic)) {
-      setError("Owner NIC must be 9 digits followed by V/X (e.g. 875641234V) or 12 digits (e.g. 198512345678).");
+    if (!isLockedLegalRecord && !/^(\d{9}[VX]|\d{12})$/.test(nic)) {
+      setError("Owner NIC must be 9 digits followed by V/X (e.g. 875641234V) or 12 digits.");
       return;
     }
     if (!isValidPhoneNumber(phone)) {
@@ -128,14 +169,23 @@ export function EnvCertFormDrawer({
       setError("Enter a valid email address or leave email blank.");
       return;
     }
-    if (!addr) {
+    if (!aMain) {
       setError("Enter the business premises address.");
       return;
     }
-    if (!cat) {
+    if (!isLockedLegalRecord && !cat) {
       setError("Select or enter a business category.");
       return;
     }
+
+    // Keep base DB fields populated cleanly from the single form (preserving optional English aliases).
+    const finalBusinessBase = businessNameEn.trim() || bMain;
+    const finalOwnerBase = ownerNameEn.trim() || oMain;
+    const finalAddressBase = addressEn.trim() || aMain;
+
+    const bSiPayload = hasSinhalaCharacters(bMain) || hasDistinctEnglish ? bMain : undefined;
+    const oSiPayload = hasSinhalaCharacters(oMain) || hasDistinctEnglish ? oMain : undefined;
+    const aSiPayload = hasSinhalaCharacters(aMain) || hasDistinctEnglish ? aMain : undefined;
 
     setSubmitting(true);
     try {
@@ -145,16 +195,16 @@ export function EnvCertFormDrawer({
         }
         const created = await envCertService.createEnvCert(
           {
-            business_name: bName,
-            business_name_si: businessNameSi.trim() || undefined,
-            owner_name: oName,
-            owner_name_si: ownerNameSi.trim() || undefined,
+            business_name: finalBusinessBase,
+            business_name_si: bSiPayload,
+            owner_name: finalOwnerBase,
+            owner_name_si: oSiPayload,
             owner_nic: nic,
             contact_phone: phone,
             contact_email: contactEmail.trim() || undefined,
             ward_no: wardNo.trim() || undefined,
-            address: addr,
-            address_si: addressSi.trim() || undefined,
+            address: finalAddressBase,
+            address_si: aSiPayload,
             business_category: cat,
             business_category_si: businessCategorySi.trim() || undefined,
             special_conditions_si: specialConditionsSi.trim() || undefined,
@@ -164,22 +214,35 @@ export function EnvCertFormDrawer({
         );
         onSaved(created);
       } else if (initial) {
-        const updated = await envCertService.updateEnvCertDetails(initial.id, {
-          business_name: bName,
-          business_name_si: businessNameSi.trim(),
-          owner_name: oName,
-          owner_name_si: ownerNameSi.trim(),
-          owner_nic: nic,
-          contact_phone: phone,
-          contact_email: contactEmail.trim(),
-          ward_no: wardNo.trim(),
-          address: addr,
-          address_si: addressSi.trim(),
-          business_category: cat,
-          business_category_si: businessCategorySi.trim(),
-          special_conditions_si: specialConditionsSi.trim(),
-        });
-        onSaved(updated);
+        if (isLockedLegalRecord) {
+          // ENV_OFFICER updating issued/expired record: send only print typo fixes + contact info.
+          const updated = await envCertService.updateEnvCertDetails(initial.id, {
+            business_name_si: bMain,
+            owner_name_si: oMain,
+            address_si: aMain,
+            business_category_si: businessCategorySi.trim(),
+            contact_phone: phone,
+            contact_email: contactEmail.trim(),
+          });
+          onSaved(updated);
+        } else {
+          const updated = await envCertService.updateEnvCertDetails(initial.id, {
+            business_name: finalBusinessBase,
+            business_name_si: bMain,
+            owner_name: finalOwnerBase,
+            owner_name_si: oMain,
+            owner_nic: nic,
+            contact_phone: phone,
+            contact_email: contactEmail.trim(),
+            ward_no: wardNo.trim(),
+            address: finalAddressBase,
+            address_si: aMain,
+            business_category: cat,
+            business_category_si: businessCategorySi.trim(),
+            special_conditions_si: specialConditionsSi.trim(),
+          });
+          onSaved(updated);
+        }
       }
     } catch (err) {
       setError(extractApiError(err, "Could not save certificate record. Please try again."));
@@ -188,23 +251,19 @@ export function EnvCertFormDrawer({
     }
   };
 
-  const previewName = businessNameSi.trim() || businessName.trim();
-  const previewOwner = ownerNameSi.trim() || ownerName.trim();
-  const previewAddr = addressSi.trim() || address.trim();
-
   const inputCls =
-    "mt-1 w-full rounded-lg border border-[#dcc6c4] bg-white px-3 py-2 text-sm text-[#3d2b2a] placeholder:text-[#a8908e] focus:border-[#800000] focus:outline-none focus:ring-2 focus:ring-[#800000]/15";
+    "mt-1 w-full rounded-lg border border-[#dcc6c4] bg-white px-3 py-2 text-sm text-[#3d2b2a] placeholder:text-[#a8908e] focus:border-[#800000] focus:outline-none focus:ring-2 focus:ring-[#800000]/15 disabled:bg-[#faf4f3] disabled:text-[#8a5a58]";
   const labelCls = "block text-xs font-semibold text-[#5a0000]";
 
   return (
     <EnvCertDialog
       variant="drawer"
       locked={submitting}
-      title={mode === "create" ? "New Certificate Application" : "Edit & Sinhala Print Details"}
+      title={mode === "create" ? "New Certificate Application" : "Edit Certificate Details"}
       subtitle={
         mode === "create"
-          ? "Reference number (ENV-BAL-YYYY-NNNN) is assigned automatically. Status starts as Pending."
-          : `Updating ${initial?.registration_no || ""} — status and validity dates stay unchanged.`
+          ? "Fill once — automatically inserted into the printable A4 Sinhala certificate."
+          : `Updating ${initial?.registration_no || ""}`
       }
       onClose={onClose}
       footer={
@@ -232,7 +291,7 @@ export function EnvCertFormDrawer({
         </>
       }
     >
-      <form id="env-cert-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-6">
+      <form id="env-cert-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         {error && (
           <div
             role="alert"
@@ -243,289 +302,208 @@ export function EnvCertFormDrawer({
           </div>
         )}
 
-        {/* Section 1: Sinhala Print Details (Recommended First for Printed Certificate) */}
-        <section className="rounded-xl border border-[#e7d4d2] bg-[#fcf8f7] p-4 space-y-4">
-          <div className="flex items-start gap-2.5">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#800000] text-white">
-              <Languages className="h-4 w-4" />
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-sm font-bold text-[#5a0000]">
-                Certificate Print Details (Sinhala / සිංහල)
-              </h3>
-              <p className="text-xs text-[#5a3f3d] leading-relaxed">
-                <strong>Recommended:</strong> Please enter these fields in{" "}
-                <strong>Sinhala</strong>, because the official Balangoda Urban Council
-                certificate is printed in Sinhala. English or mixed text (brand names,
-                numbers, abbreviations) is still allowed and never blocked.
-              </p>
-              <p className="text-xs text-[#6f5250] leading-relaxed" lang="si">
-                නිල පරිසර සහතිකය සිංහලෙන් මුද්‍රණය වන බැවින්, මෙම විස්තර සිංහලෙන් ඇතුළත් කිරීම
-                නිර්දේශ කෙරේ. අවශ්‍ය නම් ඉංග්‍රීසි/මිශ්‍ර පෙළ ද ඇතුළත් කළ හැක.
-              </p>
-            </div>
+        {/* Concise Non-Blocking Sinhala Guidance Banner */}
+        <div className="flex items-start gap-2.5 rounded-xl border border-[#e7d4d2] bg-[#fcf8f7] px-3.5 py-3">
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#800000] text-white mt-0.5">
+            <Languages className="h-4 w-4" />
           </div>
+          <div className="space-y-0.5 text-xs">
+            <p className="text-[#4a3230]">
+              <strong>Type in Sinhala where possible</strong> — the official certificate is printed in Sinhala. English or mixed text (brand names, numbers) is allowed.
+            </p>
+            <p className="text-[#6f5250]" lang="si">
+              නිල සහතිකය සිංහලෙන් මුද්‍රණය වන බැවින් සිංහලෙන් ඇතුළත් කිරීම නිර්දේශ කෙරේ. ඉංග්‍රීසි/මිශ්‍ර පෙළ ද අවහිර නොකෙරේ.
+            </p>
+          </div>
+        </div>
 
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="env-bname-si" className={labelCls}>
-                Business Name (Sinhala / ව්‍යාපාරයේ නම)
-              </label>
-              <input
-                id="env-bname-si"
-                type="text"
-                lang="si"
-                maxLength={255}
-                value={businessNameSi}
-                onChange={(e) => setBusinessNameSi(e.target.value)}
-                placeholder="උදා: සමනල මුද්‍රණාලය"
-                className={inputCls}
-              />
-              <SinhalaHint value={businessNameSi} onApplyFix={setBusinessNameSi} />
-            </div>
+        {isLockedLegalRecord && (
+          <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+            This certificate is already issued. You can update the printed Sinhala wording and contact details; changing NIC, category, ward, or special conditions requires a System Administrator.
+          </div>
+        )}
 
-            <div>
-              <label htmlFor="env-oname-si" className={labelCls}>
-                Owner Name (Sinhala / හිමිකරුගේ නම)
-              </label>
-              <input
-                id="env-oname-si"
-                type="text"
-                lang="si"
-                maxLength={255}
-                value={ownerNameSi}
-                onChange={(e) => setOwnerNameSi(e.target.value)}
-                placeholder="උදා: නිමල් පෙරේරා"
-                className={inputCls}
-              />
-              <SinhalaHint value={ownerNameSi} onApplyFix={setOwnerNameSi} />
-            </div>
+        {/* Single Unified Form Fields */}
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <label htmlFor="env-bname" className={labelCls}>
+              Business Name (ව්‍යාපාරයේ නම) <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="env-bname"
+              type="text"
+              required
+              lang="si"
+              maxLength={255}
+              value={businessName}
+              onChange={(e) => setBusinessName(e.target.value)}
+              placeholder="උදා: සමනල මුද්‍රණාලය"
+              className={inputCls}
+            />
+            <SinhalaHint value={businessName} onApplyFix={setBusinessName} showEnglishTip />
           </div>
 
           <div>
-            <label htmlFor="env-addr-si" className={labelCls}>
-              Premises Address (Sinhala / ස්ථානයේ ලිපිනය)
+            <label htmlFor="env-oname" className={labelCls}>
+              Owner / Applicant Name (හිමිකරුගේ නම) <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="env-oname"
+              type="text"
+              required
+              lang="si"
+              maxLength={255}
+              value={ownerName}
+              onChange={(e) => setOwnerName(e.target.value)}
+              placeholder="උදා: නිමල් පෙරේරා"
+              className={inputCls}
+            />
+            <SinhalaHint value={ownerName} onApplyFix={setOwnerName} showEnglishTip />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="env-addr" className={labelCls}>
+            Premises Address (ස්ථානයේ ලිපිනය) <span className="text-red-600">*</span>
+          </label>
+          <textarea
+            id="env-addr"
+            rows={2}
+            required
+            lang="si"
+            maxLength={1000}
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+            placeholder="උදා: අංක 42, ප්‍රධාන වීදිය, බළන්ගොඩ"
+            className={inputCls}
+          />
+          <SinhalaHint value={address} onApplyFix={setAddress} showEnglishTip />
+        </div>
+
+        <div className="grid gap-3.5 sm:grid-cols-3">
+          <div>
+            <label htmlFor="env-nic" className={labelCls}>
+              Owner NIC <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="env-nic"
+              type="text"
+              required
+              disabled={isLockedLegalRecord}
+              maxLength={20}
+              value={ownerNic}
+              onChange={(e) => setOwnerNic(e.target.value)}
+              placeholder="198512345678 / 851234567V"
+              className={inputCls}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="env-phone" className={labelCls}>
+              Contact Phone <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="env-phone"
+              type="tel"
+              required
+              maxLength={20}
+              value={contactPhone}
+              onChange={(e) => setContactPhone(e.target.value)}
+              placeholder="0771234567"
+              className={inputCls}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="env-email" className={labelCls}>
+              Email (Optional)
+            </label>
+            <input
+              id="env-email"
+              type="email"
+              maxLength={255}
+              value={contactEmail}
+              onChange={(e) => setContactEmail(e.target.value)}
+              placeholder="owner@example.lk"
+              className={inputCls}
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <label htmlFor="env-cat" className={labelCls}>
+              Business Category (කර්මාන්ත වර්ගය) <span className="text-red-600">*</span>
+            </label>
+            <input
+              id="env-cat"
+              list="env-cert-categories-list"
+              required
+              disabled={isLockedLegalRecord}
+              maxLength={100}
+              value={businessCategory}
+              onChange={(e) => handleCategoryChange(e.target.value)}
+              className={inputCls}
+            />
+            <datalist id="env-cert-categories-list">
+              {ENV_CERT_CATEGORIES.map((c) => (
+                <option key={c.en} value={c.en}>
+                  {c.si}
+                </option>
+              ))}
+            </datalist>
+            {businessCategorySi && (
+              <p className="mt-1 text-[11px] text-[#8a5a58] envcert-print-font">
+                {businessCategorySi}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label htmlFor="env-ward" className={labelCls}>
+              Council Ward (Optional)
+            </label>
+            <select
+              id="env-ward"
+              disabled={isLockedLegalRecord}
+              value={wardNo}
+              onChange={(e) => setWardNo(e.target.value)}
+              className={inputCls}
+            >
+              <option value="">Select Ward</option>
+              {wardNo && !BALANGODA_WARDS.includes(wardNo) && (
+                <option value={wardNo}>{wardNo}</option>
+              )}
+              {BALANGODA_WARDS.map((w) => (
+                <option key={w} value={w}>
+                  {w}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid gap-3.5 sm:grid-cols-2">
+          <div>
+            <label htmlFor="env-special-cond" className={labelCls}>
+              Extra Certificate Conditions (Optional / විශේෂ කොන්දේසි)
             </label>
             <textarea
-              id="env-addr-si"
+              id="env-special-cond"
               rows={2}
               lang="si"
-              maxLength={1000}
-              value={addressSi}
-              onChange={(e) => setAddressSi(e.target.value)}
-              placeholder="උදා: අංක 42, ප්‍රධාන වීදිය, බළන්ගොඩ"
+              disabled={isLockedLegalRecord}
+              maxLength={4000}
+              value={specialConditionsSi}
+              onChange={(e) => setSpecialConditionsSi(e.target.value)}
+              placeholder="Printed as Clause 03 below standard Gazette rules."
               className={inputCls}
             />
-            <SinhalaHint value={addressSi} onApplyFix={setAddressSi} />
-          </div>
-
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="env-cat-si" className={labelCls}>
-                Category in Sinhala (Optional / කර්මාන්ත වර්ගය)
-              </label>
-              <input
-                id="env-cat-si"
-                type="text"
-                lang="si"
-                maxLength={150}
-                value={businessCategorySi}
-                onChange={(e) => setBusinessCategorySi(e.target.value)}
-                placeholder="උදා: මුද්‍රණ කටයුතු"
-                className={inputCls}
-              />
-              <SinhalaHint value={businessCategorySi} onApplyFix={setBusinessCategorySi} />
-            </div>
-
-            <div>
-              <label htmlFor="env-special-cond" className={labelCls}>
-                Extra Certificate Conditions (Optional / විශේෂ කොන්දේසි)
-              </label>
-              <textarea
-                id="env-special-cond"
-                rows={2}
-                lang="si"
-                maxLength={4000}
-                value={specialConditionsSi}
-                onChange={(e) => setSpecialConditionsSi(e.target.value)}
-                placeholder="Printed below standard Gazette clauses if added."
-                className={inputCls}
-              />
-              <SinhalaHint value={specialConditionsSi} onApplyFix={setSpecialConditionsSi} />
-            </div>
-          </div>
-
-          {(previewName || previewAddr) && (
-            <div className="rounded-lg border border-dashed border-[#dcc6c4] bg-white px-3.5 py-2.5">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#8a5a58]">
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Live Print Preview (how it appears on the A4 certificate)</span>
-              </div>
-              <p className="mt-1.5 text-sm font-bold text-black envcert-print-font">
-                {previewName || "—"}
-                {previewOwner ? ` (${previewOwner})` : ""}
-              </p>
-              <p className="text-xs text-black envcert-print-font">
-                {previewAddr || "—"}
-              </p>
-            </div>
-          )}
-        </section>
-
-        {/* Section 2: General Registry & Contact Details */}
-        <section className="space-y-4">
-          <div className="flex items-center gap-2 border-b border-[#f0e6e5] pb-2">
-            <Info className="h-4 w-4 text-[#800000]" />
-            <h3 className="text-sm font-bold text-[#5a0000]">
-              Application &amp; Contact Details
-            </h3>
-          </div>
-
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="env-bname" className={labelCls}>
-                Business Name <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="env-bname"
-                type="text"
-                required
-                maxLength={255}
-                value={businessName}
-                onChange={(e) => setBusinessName(e.target.value)}
-                placeholder="e.g. Samanala Printing Press"
-                className={inputCls}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="env-oname" className={labelCls}>
-                Owner / Applicant Name <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="env-oname"
-                type="text"
-                required
-                maxLength={255}
-                value={ownerName}
-                onChange={(e) => setOwnerName(e.target.value)}
-                placeholder="e.g. Nimal Perera"
-                className={inputCls}
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-3.5 sm:grid-cols-3">
-            <div>
-              <label htmlFor="env-nic" className={labelCls}>
-                Owner NIC <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="env-nic"
-                type="text"
-                required
-                maxLength={20}
-                value={ownerNic}
-                onChange={(e) => setOwnerNic(e.target.value)}
-                placeholder="198512345678 / 851234567V"
-                className={inputCls}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="env-phone" className={labelCls}>
-                Contact Phone <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="env-phone"
-                type="tel"
-                required
-                maxLength={20}
-                value={contactPhone}
-                onChange={(e) => setContactPhone(e.target.value)}
-                placeholder="0771234567"
-                className={inputCls}
-              />
-            </div>
-
-            <div>
-              <label htmlFor="env-email" className={labelCls}>
-                Email (Optional)
-              </label>
-              <input
-                id="env-email"
-                type="email"
-                maxLength={255}
-                value={contactEmail}
-                onChange={(e) => setContactEmail(e.target.value)}
-                placeholder="owner@example.lk"
-                className={inputCls}
-              />
-            </div>
-          </div>
-
-          <div className="grid gap-3.5 sm:grid-cols-2">
-            <div>
-              <label htmlFor="env-cat" className={labelCls}>
-                Business Category <span className="text-red-600">*</span>
-              </label>
-              <input
-                id="env-cat"
-                list="env-cert-categories-list"
-                required
-                maxLength={100}
-                value={businessCategory}
-                onChange={(e) => handleCategoryChange(e.target.value)}
-                className={inputCls}
-              />
-              <datalist id="env-cert-categories-list">
-                {ENV_CERT_CATEGORIES.map((c) => (
-                  <option key={c.en} value={c.en} />
-                ))}
-              </datalist>
-            </div>
-
-            <div>
-              <label htmlFor="env-ward" className={labelCls}>
-                Council Ward (Optional)
-              </label>
-              <select
-                id="env-ward"
-                value={wardNo}
-                onChange={(e) => setWardNo(e.target.value)}
-                className={inputCls}
-              >
-                <option value="">Select Ward</option>
-                {wardNo && !BALANGODA_WARDS.includes(wardNo) && (
-                  <option value={wardNo}>{wardNo}</option>
-                )}
-                {BALANGODA_WARDS.map((w) => (
-                  <option key={w} value={w}>
-                    {w}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="env-addr" className={labelCls}>
-              Premises Address <span className="text-red-600">*</span>
-            </label>
-            <textarea
-              id="env-addr"
-              rows={2}
-              required
-              maxLength={1000}
-              value={address}
-              onChange={(e) => setAddress(e.target.value)}
-              placeholder="No. 42, Main Street, Balangoda"
-              className={inputCls}
-            />
+            <SinhalaHint value={specialConditionsSi} onApplyFix={setSpecialConditionsSi} />
           </div>
 
           {mode === "create" && (
-            <div className="max-w-xs">
+            <div>
               <label htmlFor="env-validity" className={labelCls}>
                 Requested Validity Period
               </label>
@@ -541,7 +519,78 @@ export function EnvCertFormDrawer({
               </select>
             </div>
           )}
-        </section>
+        </div>
+
+        {/* Live Certificate Preview */}
+        {(businessName.trim() || address.trim()) && (
+          <div className="rounded-lg border border-dashed border-[#dcc6c4] bg-[#fcf8f7] px-3.5 py-2.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#8a5a58]">
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Printed Certificate Preview</span>
+            </div>
+            <p className="mt-1 text-xs font-bold text-black envcert-print-font break-words">
+              {businessName.trim() || "—"}
+              {ownerName.trim() ? ` (${ownerName.trim()})` : ""}
+            </p>
+            <p className="text-xs text-black envcert-print-font break-words">
+              {address.trim() || "—"}
+            </p>
+          </div>
+        )}
+
+        {/* Collapsed Optional English Reference (only shown for older bilingual records or curious admins) */}
+        {!isLockedLegalRecord && (
+          <details className="rounded-lg border border-[#f0e6e5] bg-white px-3.5 py-2 text-xs" open={hasDistinctEnglish}>
+            <summary className="flex cursor-pointer items-center gap-1.5 font-semibold text-[#8a5a58] hover:text-[#5a0000]">
+              <ChevronDown className="h-3.5 w-3.5" />
+              Optional English Reference (only if different from above)
+            </summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <label htmlFor="env-bname-en" className={labelCls}>
+                  English Business Name
+                </label>
+                <input
+                  id="env-bname-en"
+                  type="text"
+                  maxLength={255}
+                  value={businessNameEn}
+                  onChange={(e) => setBusinessNameEn(e.target.value)}
+                  placeholder="Optional English name for search"
+                  className={inputCls}
+                />
+              </div>
+              <div>
+                <label htmlFor="env-oname-en" className={labelCls}>
+                  English Owner Name
+                </label>
+                <input
+                  id="env-oname-en"
+                  type="text"
+                  maxLength={255}
+                  value={ownerNameEn}
+                  onChange={(e) => setOwnerNameEn(e.target.value)}
+                  placeholder="Optional English name"
+                  className={inputCls}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="env-addr-en" className={labelCls}>
+                  English Address
+                </label>
+                <input
+                  id="env-addr-en"
+                  type="text"
+                  maxLength={1000}
+                  value={addressEn}
+                  onChange={(e) => setAddressEn(e.target.value)}
+                  placeholder="Optional English address"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+          </details>
+        )}
       </form>
     </EnvCertDialog>
   );
