@@ -1,20 +1,15 @@
 /**
  * BusinessStatusBadge — Reusable badge for business active/inactive status.
- *
- * Uses the same styling pattern as PaymentStatusBadge to remain consistent
- * with the existing project design system.
+ * Guards against unexpected status strings so tables never crash.
  */
 
 export type BusinessStatus = "active" | "inactive";
 
 interface BusinessStatusBadgeProps {
-  status: BusinessStatus;
+  status: string;
 }
 
-const badgeStyles: Record<
-  BusinessStatus,
-  { bg: string; text: string; dot: string; label: string }
-> = {
+const badgeStyles: Record<string, { bg: string; text: string; dot: string; label: string }> = {
   active: {
     bg: "bg-emerald-100",
     text: "text-emerald-800",
@@ -30,7 +25,13 @@ const badgeStyles: Record<
 };
 
 export function BusinessStatusBadge({ status }: BusinessStatusBadgeProps) {
-  const { bg, text, dot, label } = badgeStyles[status];
+  const key = String(status ?? "").trim().toLowerCase();
+  const { bg, text, dot, label } = badgeStyles[key] ?? {
+    bg: "bg-slate-100",
+    text: "text-slate-700",
+    dot: "bg-slate-400",
+    label: key ? key.charAt(0).toUpperCase() + key.slice(1) : "Unknown",
+  };
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold ${bg} ${text}`}
@@ -40,4 +41,3 @@ export function BusinessStatusBadge({ status }: BusinessStatusBadgeProps) {
     </span>
   );
 }
-

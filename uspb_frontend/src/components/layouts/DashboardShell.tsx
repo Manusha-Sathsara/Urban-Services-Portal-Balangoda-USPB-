@@ -68,7 +68,7 @@ export default function DashboardShell({
                 Verifying session...
               </div>
             )}
-            <div className={permitted ? "block" : "hidden"}>{children}</div>
+            {permitted ? children : null}
           </main>
         </div>
       </div>

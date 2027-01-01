@@ -1,25 +1,56 @@
 package garbagefee
 
 import (
+	"errors"
+	"log"
 	"strconv"
-	"time"
+	"strings"
 
 	"github.com/BalangodaUC/uspb_backend/pkg/utils"
 	"github.com/gofiber/fiber/v2"
 )
 
-// Handler handles HTTP requests for the Garbage Fee Management module
+// Handler handles HTTP requests for the Garbage Fee Management module.
 type Handler struct {
 	service Service
 }
 
-// NewHandler creates a new garbage fee HTTP handler
+// NewHandler creates a new garbage fee HTTP handler.
 func NewHandler(service Service) *Handler {
 	return &Handler{service: service}
 }
 
-// RegisterRoutes registers all RESTful endpoints for Garbage Fee Management
-func (h *Handler) RegisterRoutes(router fiber.Router) {
+func actorFromCtx(c *fiber.Ctx) ActorContext {
+	uid, _ := c.Locals("user_id").(int)
+	role, _ := c.Locals("role").(string)
+	schoolID, _ := c.Locals("school_id").(*int)
+	return ActorContext{
+		UserID:   uid,
+		Role:     role,
+		SchoolID: schoolID,
+		IP:       c.IP(),
+	}
+}
+
+func mapGarbageFeeError(c *fiber.Ctx, err error) error {
+	switch {
+	case errors.Is(err, ErrValidation):
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrForbidden):
+		return utils.ErrorResponse(c, fiber.StatusForbidden, err.Error())
+	case errors.Is(err, ErrNotFound):
+		return utils.ErrorResponse(c, fiber.StatusNotFound, "Requested garbage fee record was not found")
+	case errors.Is(err, ErrConflict), errors.Is(err, ErrAlreadyReversed):
+		return utils.ErrorResponse(c, fiber.StatusConflict, err.Error())
+	default:
+		log.Printf("[garbagefee] unexpected error: %v", err)
+		return utils.ErrorResponse(c, fiber.StatusInternalServerError, "Garbage fee operation failed")
+	}
+}
+
+// RegisterRoutes registers all RESTful endpoints for Garbage Fee Management.
+// adminMW protects destructive/reversal operations restricted to System Administrators.
+func (h *Handler) RegisterRoutes(router fiber.Router, adminMW ...fiber.Handler) {
 	group := router.Group("/garbage-fees")
 
 	// Overview & Analytics
@@ -29,116 +60,130 @@ func (h *Handler) RegisterRoutes(router fiber.Router) {
 	group.Get("/next-reg-no", h.GetNextRegistrationNumber)
 	group.Get("/next-receipt-no", h.GetNextReceiptNumber)
 
-	// Business Management
+	// Business Management (no hard deletes — use status toggle)
 	group.Get("/businesses", h.ListBusinesses)
 	group.Get("/businesses/:id", h.GetBusinessByID)
 	group.Post("/businesses", h.CreateBusiness)
 	group.Put("/businesses/:id", h.UpdateBusiness)
 	group.Patch("/businesses/:id/status", h.ToggleBusinessStatus)
-	group.Delete("/businesses/:id", h.DeleteBusiness)
+	group.Delete("/businesses/:id", h.DisableBusinessDelete)
 
-	// Payment Management
+	// Payment Management (append-only reversals restricted to ADMIN)
 	group.Get("/payments", h.ListPayments)
 	group.Get("/payments/:id", h.GetPaymentByID)
 	group.Post("/payments", h.CreatePayment)
 	group.Put("/payments/:id", h.UpdatePayment)
-	group.Delete("/payments/:id", h.DeletePayment)
+	if len(adminMW) > 0 && adminMW[0] != nil {
+		group.Post("/payments/:id/reverse", adminMW[0], h.ReversePayment)
+	} else {
+		group.Post("/payments/:id/reverse", h.ReversePayment)
+	}
+	group.Delete("/payments/:id", h.DisablePaymentDelete)
 
 	// Compatibility alias for original stub root GET
 	group.Get("/", h.GetDashboard)
 }
 
-// GetDashboard returns aggregated KPIs and records for a given fee year
+func parsePositiveQueryInt(c *fiber.Ctx, key string) int {
+	v, err := strconv.Atoi(strings.TrimSpace(c.Query(key)))
+	if err != nil || v <= 0 {
+		return 0
+	}
+	return v
+}
+
+// GetDashboard returns aggregated KPIs and paginated records for a given fee year.
 func (h *Handler) GetDashboard(c *fiber.Ctx) error {
-	yearStr := c.Query("year")
-	year := 2026
-	if y, err := strconv.Atoi(yearStr); err == nil && y > 2000 {
-		year = y
+	year := parsePositiveQueryInt(c, "year")
+	if year == 0 {
+		year = colomboYear()
 	}
+	page, limit := normalizePagination(parsePositiveQueryInt(c, "page"), parsePositiveQueryInt(c, "limit"), MaxPageLimit)
 
-	search := c.Query("search")
-	status := c.Query("status")
-	businessType := c.Query("type")
-
-	resp, err := h.service.GetDashboard(year, search, status, businessType)
+	resp, err := h.service.GetDashboard(c.UserContext(), actorFromCtx(c), DashboardFilterParams{
+		Year:   year,
+		Search: c.Query("search"),
+		Status: c.Query("status"),
+		Type:   c.Query("type"),
+		Page:   page,
+		Limit:  limit,
+	})
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Garbage fee dashboard data retrieved", resp)
 }
 
-// GetAnnualRecords returns records for annual assessment and PDF reporting
+// GetAnnualRecords returns records for annual assessment and printable reporting.
 func (h *Handler) GetAnnualRecords(c *fiber.Ctx) error {
-	yearStr := c.Query("year")
-	year := 2026
-	if y, err := strconv.Atoi(yearStr); err == nil && y > 2000 {
-		year = y
+	year := parsePositiveQueryInt(c, "year")
+	if year == 0 {
+		year = colomboYear()
 	}
+	limitParam := parsePositiveQueryInt(c, "limit")
+	if limitParam == 0 {
+		limitParam = MaxPageLimit
+	}
+	page, limit := normalizePagination(parsePositiveQueryInt(c, "page"), limitParam, MaxExportRowLimit)
 
-	search := c.Query("search")
-	status := c.Query("status")
-	businessType := c.Query("type")
-	page, _ := strconv.Atoi(c.Query("page", "1"))
-	limit, _ := strconv.Atoi(c.Query("limit", "1000"))
-
-	resp, err := h.service.GetAnnualRecords(year, search, status, businessType, page, limit)
+	resp, err := h.service.GetAnnualRecords(c.UserContext(), actorFromCtx(c), DashboardFilterParams{
+		Year:   year,
+		Search: c.Query("search"),
+		Status: c.Query("status"),
+		Type:   c.Query("type"),
+		Page:   page,
+		Limit:  limit,
+	})
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Annual payment records retrieved", resp)
 }
 
-// ListCategories returns the 35 Balangoda UC gazetted business categories
+// ListCategories returns the 35 Balangoda UC gazetted business categories.
 func (h *Handler) ListCategories(c *fiber.Ctx) error {
-	categories := h.service.ListCategories()
+	categories, err := h.service.ListCategories(c.UserContext(), actorFromCtx(c))
+	if err != nil {
+		return mapGarbageFeeError(c, err)
+	}
 	return utils.SuccessResponse(c, fiber.StatusOK, "Gazetted business categories retrieved", categories)
 }
 
-// GetNextRegistrationNumber returns the next sequential business registration number
+// GetNextRegistrationNumber previews the next sequential business registration number.
 func (h *Handler) GetNextRegistrationNumber(c *fiber.Ctx) error {
-	yearStr := c.Query("year")
-	year := time.Now().Year()
-	if y, err := strconv.Atoi(yearStr); err == nil && y > 2000 {
-		year = y
+	year := parsePositiveQueryInt(c, "year")
+	if year == 0 {
+		year = colomboYear()
 	}
-
-	regNo, err := h.service.GetNextRegistrationNumber(year)
+	regNo, err := h.service.GetNextRegistrationNumber(c.UserContext(), actorFromCtx(c), year)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Next registration number generated", fiber.Map{
 		"registrationNumber": regNo,
 		"year":               year,
 	})
 }
 
-// GetNextReceiptNumber returns the next sequential receipt number
+// GetNextReceiptNumber previews the next sequential receipt number.
 func (h *Handler) GetNextReceiptNumber(c *fiber.Ctx) error {
-	yearStr := c.Query("year")
-	year := time.Now().Year()
-	if y, err := strconv.Atoi(yearStr); err == nil && y > 2000 {
-		year = y
+	year := parsePositiveQueryInt(c, "year")
+	if year == 0 {
+		year = colomboYear()
 	}
-
-	receiptNo, err := h.service.GetNextReceiptNumber(year)
+	receiptNo, err := h.service.GetNextReceiptNumber(c.UserContext(), actorFromCtx(c), year)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Next receipt number generated", fiber.Map{
 		"receiptNumber": receiptNo,
 		"year":          year,
 	})
 }
 
-// ListBusinesses lists registered businesses with filtering and search
+// ListBusinesses lists registered businesses with filtering and bounded pagination.
 func (h *Handler) ListBusinesses(c *fiber.Ctx) error {
-	page, _ := strconv.Atoi(c.Query("page", "1"))
-	limit, _ := strconv.Atoi(c.Query("limit", "100"))
-
+	page, limit := normalizePagination(parsePositiveQueryInt(c, "page"), parsePositiveQueryInt(c, "limit"), MaxPageLimit)
 	filter := BusinessFilterParams{
 		Search: c.Query("search"),
 		Status: c.Query("status"),
@@ -146,12 +191,10 @@ func (h *Handler) ListBusinesses(c *fiber.Ctx) error {
 		Page:   page,
 		Limit:  limit,
 	}
-
-	businesses, total, err := h.service.ListBusinesses(filter)
+	businesses, total, err := h.service.ListBusinesses(c.UserContext(), actorFromCtx(c), filter)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Registered businesses retrieved", fiber.Map{
 		"businesses": businesses,
 		"total":      total,
@@ -160,90 +203,73 @@ func (h *Handler) ListBusinesses(c *fiber.Ctx) error {
 	})
 }
 
-// GetBusinessByID returns a single business profile by ID or registration number
+// GetBusinessByID returns a single business profile by ID or registration number.
 func (h *Handler) GetBusinessByID(c *fiber.Ctx) error {
-	id := c.Params("id")
-	business, err := h.service.GetBusiness(id)
+	business, err := h.service.GetBusiness(c.UserContext(), actorFromCtx(c), c.Params("id"))
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, "Business not found")
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Business retrieved successfully", business)
 }
 
-// CreateBusiness registers a new municipal business
+// CreateBusiness registers a new municipal business.
 func (h *Handler) CreateBusiness(c *fiber.Ctx) error {
 	var req CreateBusinessRequest
 	if err := c.BodyParser(&req); err != nil {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request payload")
 	}
-
-	business, err := h.service.RegisterBusiness(req)
+	business, err := h.service.RegisterBusiness(c.UserContext(), actorFromCtx(c), req)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusCreated, "Business registered successfully", business)
 }
 
-// UpdateBusiness updates an existing business
+// UpdateBusiness updates an existing business.
 func (h *Handler) UpdateBusiness(c *fiber.Ctx) error {
-	id := c.Params("id")
 	var req UpdateBusinessRequest
 	if err := c.BodyParser(&req); err != nil {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request payload")
 	}
-
-	business, err := h.service.UpdateBusiness(id, req)
+	business, err := h.service.UpdateBusiness(c.UserContext(), actorFromCtx(c), c.Params("id"), req)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Business updated successfully", business)
 }
 
-// ToggleBusinessStatus toggles between active and inactive
+// ToggleBusinessStatus toggles between active and inactive.
 func (h *Handler) ToggleBusinessStatus(c *fiber.Ctx) error {
-	id := c.Params("id")
-	business, err := h.service.ToggleBusinessStatus(id)
+	business, err := h.service.ToggleBusinessStatus(c.UserContext(), actorFromCtx(c), c.Params("id"))
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Business status toggled successfully", business)
 }
 
-// DeleteBusiness removes a business
-func (h *Handler) DeleteBusiness(c *fiber.Ctx) error {
-	id := c.Params("id")
-	if err := h.service.DeleteBusiness(id); err != nil {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, err.Error())
-	}
-
-	return utils.SuccessResponse(c, fiber.StatusOK, "Business deleted successfully", nil)
+// DisableBusinessDelete blocks permanent business deletion to protect multi-year receipts.
+func (h *Handler) DisableBusinessDelete(c *fiber.Ctx) error {
+	return utils.ErrorResponse(c, fiber.StatusMethodNotAllowed, "Permanent business deletion is disabled to preserve financial history. Deactivate the business instead.")
 }
 
-// ListPayments returns fee payment records with year, status, and search filters
+// ListPayments returns fee payment records with year, status, and bounded pagination.
 func (h *Handler) ListPayments(c *fiber.Ctx) error {
-	year, _ := strconv.Atoi(c.Query("year", "0"))
-	page, _ := strconv.Atoi(c.Query("page", "1"))
-	limit, _ := strconv.Atoi(c.Query("limit", "100"))
-
+	page, limit := normalizePagination(parsePositiveQueryInt(c, "page"), parsePositiveQueryInt(c, "limit"), MaxPageLimit)
+	includeReversed := strings.EqualFold(c.Query("includeReversed"), "true")
 	filter := PaymentFilterParams{
-		Search:     c.Query("search"),
-		FeeYear:    year,
-		Status:     c.Query("status"),
-		Type:       c.Query("type"),
-		BusinessID: c.Query("businessId"),
-		Page:       page,
-		Limit:      limit,
+		Search:          c.Query("search"),
+		FeeYear:         parsePositiveQueryInt(c, "year"),
+		Status:          c.Query("status"),
+		Type:            c.Query("type"),
+		BusinessID:      c.Query("businessId"),
+		IncludeReversed: includeReversed,
+		Page:            page,
+		Limit:           limit,
 	}
-
-	payments, total, err := h.service.ListPayments(filter)
+	payments, total, err := h.service.ListPayments(c.UserContext(), actorFromCtx(c), filter)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusInternalServerError, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Payment records retrieved", fiber.Map{
 		"payments": payments,
 		"total":    total,
@@ -252,54 +278,58 @@ func (h *Handler) ListPayments(c *fiber.Ctx) error {
 	})
 }
 
-// GetPaymentByID returns a specific payment record
+// GetPaymentByID returns a specific payment record.
 func (h *Handler) GetPaymentByID(c *fiber.Ctx) error {
-	id := c.Params("id")
-	payment, err := h.service.GetPayment(id)
+	payment, err := h.service.GetPayment(c.UserContext(), actorFromCtx(c), c.Params("id"))
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, "Payment record not found")
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Payment record retrieved", payment)
 }
 
-// CreatePayment records a new fee payment
+// CreatePayment records a new fee payment (with idempotency and duplicate-year conflict protection).
 func (h *Handler) CreatePayment(c *fiber.Ctx) error {
 	var req CreatePaymentRequest
 	if err := c.BodyParser(&req); err != nil {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request payload")
 	}
-
-	payment, err := h.service.RecordPayment(req)
-	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+	if req.IdempotencyKey == "" {
+		req.IdempotencyKey = strings.TrimSpace(c.Get("Idempotency-Key"))
 	}
-
+	payment, err := h.service.RecordPayment(c.UserContext(), actorFromCtx(c), req)
+	if err != nil {
+		return mapGarbageFeeError(c, err)
+	}
 	return utils.SuccessResponse(c, fiber.StatusCreated, "Payment recorded successfully", payment)
 }
 
-// UpdatePayment modifies an existing payment
+// UpdatePayment updates an unpaid payment or adds notes to a settled receipt.
 func (h *Handler) UpdatePayment(c *fiber.Ctx) error {
-	id := c.Params("id")
 	var req UpdatePaymentRequest
 	if err := c.BodyParser(&req); err != nil {
 		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request payload")
 	}
-
-	payment, err := h.service.UpdatePayment(id, req)
+	payment, err := h.service.UpdatePayment(c.UserContext(), actorFromCtx(c), c.Params("id"), req)
 	if err != nil {
-		return utils.ErrorResponse(c, fiber.StatusBadRequest, err.Error())
+		return mapGarbageFeeError(c, err)
 	}
-
 	return utils.SuccessResponse(c, fiber.StatusOK, "Payment record updated successfully", payment)
 }
 
-// DeletePayment removes a payment record
-func (h *Handler) DeletePayment(c *fiber.Ctx) error {
-	id := c.Params("id")
-	if err := h.service.DeletePayment(id); err != nil {
-		return utils.ErrorResponse(c, fiber.StatusNotFound, err.Error())
+// ReversePayment performs an append-only reversal (ADMIN only, reason required).
+func (h *Handler) ReversePayment(c *fiber.Ctx) error {
+	var req ReversePaymentRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.ErrorResponse(c, fiber.StatusBadRequest, "Invalid request payload")
 	}
+	payment, err := h.service.ReversePayment(c.UserContext(), actorFromCtx(c), c.Params("id"), req.Reason)
+	if err != nil {
+		return mapGarbageFeeError(c, err)
+	}
+	return utils.SuccessResponse(c, fiber.StatusOK, "Payment reversed successfully", payment)
+}
 
-	return utils.SuccessResponse(c, fiber.StatusOK, "Payment record deleted successfully", nil)
+// DisablePaymentDelete blocks permanent deletion of fee payment records.
+func (h *Handler) DisablePaymentDelete(c *fiber.Ctx) error {
+	return utils.ErrorResponse(c, fiber.StatusMethodNotAllowed, "Permanent payment deletion is disabled. Ask a System Administrator to reverse the payment with a reason.")
 }

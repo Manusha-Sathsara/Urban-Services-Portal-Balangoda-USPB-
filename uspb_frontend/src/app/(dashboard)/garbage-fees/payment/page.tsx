@@ -21,30 +21,56 @@
  * Components: Reuses StatCard, PaymentStatusBadge from components/shared/.
  */
 
-import { useState, useMemo, useRef, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Coins,
+  CreditCard,
+  Eye,
+  Pencil,
+  Save,
+  Search,
+  Store,
+  X,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import {
-  MOCK_BUSINESSES,
   BUSINESS_TYPES,
-  INITIAL_PAYMENT_RECORDS,
-  AVAILABLE_PAYMENT_YEARS,
-  DEFAULT_PAYMENT_YEAR,
-  getEstablishedFee,
   computePaymentStats,
   type PaymentRecord,
   type Business,
 } from "./mockData";
 import {
+  fetchBusinesses,
   fetchPayments,
   recordPayment,
   updatePayment,
+  reversePayment,
 } from "@/services/garbageFeeService";
+import {
+  extractApiError,
+  formatColomboDate,
+  getColomboToday,
+  getColomboYear,
+  isValidMoneyInput,
+} from "@/lib/garbageFeeUtils";
+import { useAuth } from "@/lib/auth";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
 // ─────────────────────────────────────────────────────────────────────────────
 const PAGE_SIZE = 8;
+const CURRENT_COLOMBO_YEAR = getColomboYear();
+const AVAILABLE_PAYMENT_YEARS = [
+  CURRENT_COLOMBO_YEAR + 1,
+  CURRENT_COLOMBO_YEAR,
+  CURRENT_COLOMBO_YEAR - 1,
+  CURRENT_COLOMBO_YEAR - 2,
+  CURRENT_COLOMBO_YEAR - 3,
+];
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Utility Functions
@@ -57,18 +83,11 @@ function formatLKR(amount: number): string {
 }
 
 function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatColomboDate(iso);
 }
 
 function getTodayISODate(): string {
-  return new Date().toISOString().slice(0, 10);
+  return getColomboToday();
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -118,8 +137,12 @@ function EmptyState({
 }) {
   return (
     <div className="py-16 text-center">
-      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] text-3xl grid place-items-center mx-auto mb-4">
-        {filtered ? "🔍" : "💳"}
+      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-4">
+        {filtered ? (
+          <Search className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <CreditCard className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000] mb-1">
         {filtered ? "No payment records match your filters" : "No payment records available"}
@@ -200,93 +223,6 @@ function Pagination({
           →
         </button>
       </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// File-Level Component: Row Action Menu
-// ─────────────────────────────────────────────────────────────────────────────
-function ActionMenu({
-  record,
-  onView,
-  onUpdatePayment,
-}: {
-  record: PaymentRecord;
-  onView: (r: PaymentRecord) => void;
-  onUpdatePayment: (r: PaymentRecord) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  return (
-    <div className="relative inline-block text-left" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors"
-        aria-label={`Actions for payment record ${record.id}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-      >
-        <span className="text-lg leading-none">⋯</span>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-[#f0e6e5] bg-white shadow-[0_4px_16px_rgba(90,0,0,0.12)] py-1"
-        >
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              onView(record);
-              setOpen(false);
-            }}
-            className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
-          >
-            <span aria-hidden="true">👁️</span> View Details
-          </button>
-
-          {record.status === "unpaid" ? (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                onUpdatePayment(record);
-                setOpen(false);
-              }}
-              className="flex w-full items-center gap-2 px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition-colors text-left"
-            >
-              <span aria-hidden="true">💳</span> Record Payment
-            </button>
-          ) : (
-            <button
-              role="menuitem"
-              type="button"
-              onClick={() => {
-                onUpdatePayment(record);
-                setOpen(false);
-              }}
-              className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
-            >
-              <span aria-hidden="true">✏️</span> Update Status
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -409,7 +345,7 @@ function ViewPaymentDetailsModal({
               }}
               className="btn-hover-fx inline-flex items-center gap-1.5 rounded bg-[#800000] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#5a0000]"
             >
-              <span aria-hidden="true">💳</span> Record Payment Now
+              <CreditCard className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Record Payment Now
             </button>
           ) : (
             <div />
@@ -453,16 +389,22 @@ interface PaymentDrawerErrors {
 
 function RecordPaymentDrawerForm({
   editRecord,
+  defaultYear,
   allBusinesses,
   existingRecords,
   onClose,
   onSave,
+  onSwitchToEdit,
+  onSubmittingChange,
 }: {
   editRecord: PaymentRecord | null;
+  defaultYear: number;
   allBusinesses: Business[];
   existingRecords: PaymentRecord[];
   onClose: () => void;
-  onSave: (record: PaymentRecord, isUpdate: boolean) => void;
+  onSave: (record: PaymentRecord, isUpdate: boolean) => Promise<boolean>;
+  onSwitchToEdit: (record: PaymentRecord) => void;
+  onSubmittingChange: (busy: boolean) => void;
 }) {
   const isEditMode = editRecord !== null;
 
@@ -471,7 +413,7 @@ function RecordPaymentDrawerForm({
     businessId: editRecord ? editRecord.businessId : "",
     registrationNumber: editRecord ? editRecord.registrationNumber : "",
     businessType: editRecord ? editRecord.businessType : "",
-    feeYear: editRecord ? editRecord.feeYear : DEFAULT_PAYMENT_YEAR,
+    feeYear: editRecord ? editRecord.feeYear : defaultYear,
     amount: editRecord ? String(editRecord.amount) : "",
     status: editRecord
       ? editRecord.status === "unpaid"
@@ -486,6 +428,62 @@ function RecordPaymentDrawerForm({
   const [errors, setErrors] = useState<PaymentDrawerErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [remoteCheck, setRemoteCheck] = useState<{
+    key: string;
+    record: PaymentRecord | null;
+  }>({ key: "", record: null });
+
+  const selectionKey =
+    !isEditMode && form.businessId && form.feeYear
+      ? `${form.businessId}:${form.feeYear}`
+      : "";
+
+  // Check the live backend for an existing active record for (businessId, feeYear)
+  // so selecting a different year than the page filter still catches duplicates
+  // and offers a one-click jump to update that existing record.
+  useEffect(() => {
+    if (!selectionKey) return;
+    let active = true;
+    fetchPayments({
+      businessId: form.businessId,
+      year: Number(form.feeYear),
+      limit: 1,
+    })
+      .then((res) => {
+        if (!active) return;
+        const first = (res.payments ?? [])[0] as PaymentRecord | undefined;
+        setRemoteCheck({ key: selectionKey, record: first ?? null });
+      })
+      .catch(() => {
+        if (!active) return;
+        setRemoteCheck({ key: selectionKey, record: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectionKey, form.businessId, form.feeYear]);
+
+  const localDuplicate = useMemo(() => {
+    if (isEditMode || !form.businessId || !form.feeYear) return null;
+    return (
+      existingRecords.find(
+        (r) => r.businessId === form.businessId && r.feeYear === Number(form.feeYear)
+      ) ?? null
+    );
+  }, [isEditMode, existingRecords, form.businessId, form.feeYear]);
+
+  const existingMatch =
+    !isEditMode && selectionKey
+      ? remoteCheck.key === selectionKey
+        ? remoteCheck.record
+        : localDuplicate
+      : null;
+
+  const setBusy = (busy: boolean) => {
+    setSubmitting(busy);
+    onSubmittingChange(busy);
+  };
 
   // Close on Escape key
   useEffect(() => {
@@ -496,19 +494,19 @@ function RecordPaymentDrawerForm({
     return () => document.removeEventListener("keydown", handler);
   }, [submitting, onClose]);
 
-  // Handle business selection change
+  // Handle business selection change (reads live business tariff price from DB)
   function handleBusinessChange(e: React.ChangeEvent<HTMLSelectElement>) {
     const selectedId = e.target.value;
     const selectedBiz = allBusinesses.find((b) => b.id === selectedId);
 
     if (selectedBiz) {
-      const establishedAmount = getEstablishedFee(selectedBiz.id);
+      const livePrice = typeof selectedBiz.price === "number" ? selectedBiz.price : 0;
       setForm((prev) => ({
         ...prev,
         businessId: selectedBiz.id,
         registrationNumber: selectedBiz.registrationNumber,
         businessType: selectedBiz.businessType,
-        amount: String(establishedAmount),
+        amount: livePrice > 0 ? String(livePrice) : "",
       }));
     } else {
       setForm((prev) => ({
@@ -523,6 +521,7 @@ function RecordPaymentDrawerForm({
     if (errors.businessId || errors.duplicate) {
       setErrors((prev) => ({ ...prev, businessId: undefined, duplicate: undefined }));
     }
+    if (serverError) setServerError(null);
   }
 
   function handleInputChange(
@@ -537,6 +536,7 @@ function RecordPaymentDrawerForm({
         duplicate: undefined,
       }));
     }
+    if (serverError) setServerError(null);
   }
 
   function handleStatusChange(e: React.ChangeEvent<HTMLSelectElement>) {
@@ -549,6 +549,7 @@ function RecordPaymentDrawerForm({
     if (errors.status || errors.paymentDate) {
       setErrors((prev) => ({ ...prev, status: undefined, paymentDate: undefined }));
     }
+    if (serverError) setServerError(null);
   }
 
   function validate(): PaymentDrawerErrors {
@@ -562,9 +563,9 @@ function RecordPaymentDrawerForm({
       errs.feeYear = "Please select a valid fee assessment year.";
     }
 
-    const numAmount = Number(form.amount);
-    if (!form.amount || isNaN(numAmount) || numAmount <= 0) {
-      errs.amount = "Annual fee amount must be greater than zero.";
+    const moneyCheck = isValidMoneyInput(form.amount, form.status === "unpaid");
+    if (!moneyCheck.ok) {
+      errs.amount = moneyCheck.error || "Enter a valid annual fee amount.";
     }
 
     if (form.status === "paid") {
@@ -573,18 +574,12 @@ function RecordPaymentDrawerForm({
       }
     }
 
-    // Check for duplicate record for the same business and year (if not editing that record)
-    if (form.businessId && form.feeYear) {
-      const duplicate = existingRecords.find(
-        (r) =>
-          r.businessId === form.businessId &&
-          r.feeYear === Number(form.feeYear) &&
-          (!isEditMode || r.id !== editRecord?.id)
-      );
-
-      if (duplicate) {
-        errs.duplicate = `An annual fee record (${duplicate.id} - ${duplicate.status.toUpperCase()}) already exists for this business in FY ${form.feeYear}. Please update the existing record instead of creating a duplicate.`;
-      }
+    // Check against live backend match (falls back to loaded records if pending)
+    if (!isEditMode && existingMatch) {
+      errs.duplicate =
+        existingMatch.status === "unpaid"
+          ? `An unpaid fee record already exists for FY ${existingMatch.feeYear}. Use the button below to mark that record as Paid.`
+          : `FY ${existingMatch.feeYear} is already marked Paid${existingMatch.receiptNumber ? ` (Receipt: ${existingMatch.receiptNumber})` : ""}.`;
     }
 
     return errs;
@@ -593,17 +588,18 @@ function RecordPaymentDrawerForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitted(true);
+    setServerError(null);
     const errs = validate();
 
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
+      if (!errs.duplicate) {
+        setServerError("Please fix the highlighted fields above before saving.");
+      }
       return;
     }
 
-    setSubmitting(true);
-
-    // Simulate network response
-    await new Promise((r) => setTimeout(r, 700));
+    setBusy(true);
 
     const selectedBiz = allBusinesses.find((b) => b.id === form.businessId);
     const businessName = selectedBiz
@@ -611,9 +607,7 @@ function RecordPaymentDrawerForm({
       : editRecord?.businessName || "Unknown";
 
     const savedRecord: PaymentRecord = {
-      id: editRecord
-        ? editRecord.id
-        : `PAY-${form.feeYear}-${String(Date.now()).slice(-4)}`,
+      id: editRecord ? editRecord.id : "",
       businessId: form.businessId,
       businessName,
       registrationNumber: form.registrationNumber,
@@ -622,17 +616,20 @@ function RecordPaymentDrawerForm({
       amount: Number(form.amount),
       status: form.status,
       paymentDate: form.status === "paid" ? form.paymentDate : undefined,
+      // Leave blank when not manually supplied so the server assigns an official sequential receipt number.
       receiptNumber:
-        form.status === "paid"
-          ? form.receiptNumber.trim() ||
-            `REC-${form.feeYear}-${String(Math.floor(1000 + Math.random() * 9000))}`
-          : undefined,
+        form.status === "paid" ? form.receiptNumber.trim() || undefined : undefined,
       notes: form.notes.trim() || undefined,
       updatedAt: getTodayISODate(),
     };
 
-    setSubmitting(false);
-    onSave(savedRecord, isEditMode);
+    try {
+      await onSave(savedRecord, isEditMode);
+    } catch (err) {
+      setServerError(extractApiError(err, "Could not save payment record. Please try again."));
+    } finally {
+      setBusy(false);
+    }
   }
 
   const inputCls = (err?: string) =>
@@ -654,19 +651,6 @@ function RecordPaymentDrawerForm({
         noValidate
         className="flex-1 overflow-y-auto px-6 py-5 space-y-6"
       >
-        {/* Duplicate Record Warning */}
-        {submitted && errors.duplicate && (
-          <div
-            className="rounded-lg border border-red-300 bg-red-50 p-3.5 text-xs text-red-800 leading-relaxed flex items-start gap-2.5"
-            role="alert"
-          >
-            <span className="text-base leading-none shrink-0" aria-hidden="true">
-              ⚠️
-            </span>
-            <span>{errors.duplicate}</span>
-          </div>
-        )}
-
         {/* ── Section 1: Business Information ──────────────────────────── */}
         <section>
           <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#8a5a58] mb-4 pb-2 border-b border-[#f0e6e5]">
@@ -861,7 +845,7 @@ function RecordPaymentDrawerForm({
                   value={form.receiptNumber}
                   onChange={handleInputChange}
                   maxLength={30}
-                  placeholder="e.g. REC-2026-0841 (auto-generated if blank)"
+                  placeholder={`e.g. REC-${form.feeYear}-0001 (auto-generated if blank)`}
                   className={inputCls()}
                 />
               </FormField>
@@ -882,12 +866,79 @@ function RecordPaymentDrawerForm({
           </div>
         </section>
 
-        {/* Development state warning */}
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] text-amber-800 leading-relaxed">
-          <strong>⚠️ Development Notice:</strong> Backend API is not yet connected.
-          Changes are saved in temporary in-memory state for demonstration and will reset on page reload.
-        </div>
+        {/* Short receipt hint */}
+        <p className="text-[11px] text-[#8a5a58]">
+          Leave Receipt Number blank to auto-assign the next official sequential number.
+        </p>
       </form>
+
+      {/* Pinned Duplicate-Year Recovery Notice (Always Visible Above Footer) */}
+      {!isEditMode && existingMatch && (
+        <div
+          id="existing-match-alert"
+          role="alert"
+          aria-live="assertive"
+          className={`shrink-0 mx-6 mb-3 rounded-lg border p-3.5 text-xs leading-relaxed flex items-start gap-2.5 ${
+            existingMatch.status === "unpaid"
+              ? "border-amber-300 bg-amber-50 text-amber-950"
+              : "border-red-300 bg-red-50 text-red-900"
+          }`}
+        >
+          <AlertTriangle
+            className={`h-4 w-4 shrink-0 mt-0.5 ${
+              existingMatch.status === "unpaid" ? "text-amber-700" : "text-red-700"
+            }`}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <div className="flex-1 space-y-2">
+            <div>
+              <p className="font-semibold">
+                {existingMatch.status === "unpaid"
+                  ? `FY ${existingMatch.feeYear} fee record already exists (Unpaid)`
+                  : `FY ${existingMatch.feeYear} payment already recorded (Paid)`}
+              </p>
+              <p className="mt-0.5">
+                {existingMatch.status === "unpaid"
+                  ? `${existingMatch.businessName} already has an unpaid FY ${existingMatch.feeYear} assessment (${formatLKR(existingMatch.amount)}). Update that record instead of creating a duplicate.`
+                  : `${existingMatch.businessName} is already marked Paid${existingMatch.receiptNumber ? ` (Receipt: ${existingMatch.receiptNumber})` : ""}${existingMatch.paymentDate ? ` on ${formatDate(existingMatch.paymentDate)}` : ""}.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSwitchToEdit(existingMatch)}
+              className="inline-flex items-center gap-1.5 rounded border border-[#800000] bg-[#800000] px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-[#5a0000] transition-colors cursor-pointer"
+            >
+              {existingMatch.status === "unpaid"
+                ? `Mark Existing FY ${existingMatch.feeYear} as Paid`
+                : `Open Existing FY ${existingMatch.feeYear} Record`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pinned Inline Validation / Server Error Alert (Always Visible Above Footer) */}
+      {serverError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="shrink-0 mx-6 mb-3 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2.5"
+        >
+          <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+          <div className="flex-1 leading-relaxed">
+            <p className="font-semibold text-red-900">Could not save payment</p>
+            <p className="mt-0.5">{serverError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setServerError(null)}
+            className="p-0.5 rounded text-red-700 hover:bg-red-100 transition-colors shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={2} />
+          </button>
+        </div>
+      )}
 
       {/* Drawer Footer */}
       <div className="shrink-0 px-6 py-4 border-t border-[#f0e6e5] bg-white flex items-center justify-end gap-3">
@@ -902,8 +953,9 @@ function RecordPaymentDrawerForm({
         <button
           type="submit"
           form="record-payment-form"
-          disabled={submitting}
-          className="btn-hover-fx inline-flex items-center gap-2 px-5 py-2 rounded bg-[#800000] text-sm font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+          disabled={submitting || (!isEditMode && Boolean(existingMatch))}
+          aria-describedby={!isEditMode && existingMatch ? "existing-match-alert" : undefined}
+          className="btn-hover-fx inline-flex items-center gap-2 px-5 py-2 rounded bg-[#800000] text-sm font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
           {submitting ? (
             <>
@@ -913,9 +965,11 @@ function RecordPaymentDrawerForm({
               />
               Saving…
             </>
+          ) : !isEditMode && existingMatch ? (
+            "Use Existing Record Above"
           ) : (
             <>
-              <span aria-hidden="true">💾</span>
+              <Save className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               {isEditMode ? "Save Changes" : "Save Payment"}
             </>
           )}
@@ -931,19 +985,24 @@ function RecordPaymentDrawerForm({
 function RecordPaymentDrawer({
   open,
   editRecord,
+  defaultYear,
   allBusinesses,
   existingRecords,
   onClose,
   onSave,
+  onSwitchToEdit,
 }: {
   open: boolean;
   editRecord: PaymentRecord | null;
+  defaultYear: number;
   allBusinesses: Business[];
   existingRecords: PaymentRecord[];
   onClose: () => void;
-  onSave: (record: PaymentRecord, isUpdate: boolean) => void;
+  onSave: (record: PaymentRecord, isUpdate: boolean) => Promise<boolean>;
+  onSwitchToEdit: (record: PaymentRecord) => void;
 }) {
   const isEditMode = editRecord !== null;
+  const [drawerBusy, setDrawerBusy] = useState(false);
 
   return (
     <>
@@ -952,7 +1011,7 @@ function RecordPaymentDrawer({
         className={`fixed inset-0 z-40 bg-[#1a0000]/40 backdrop-blur-sm transition-opacity duration-300 ${
           open ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
-        onClick={onClose}
+        onClick={() => !drawerBusy && onClose()}
         aria-hidden="true"
       />
 
@@ -979,8 +1038,9 @@ function RecordPaymentDrawer({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="ml-3 mt-0.5 p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors shrink-0"
+            onClick={() => !drawerBusy && onClose()}
+            disabled={drawerBusy}
+            className="ml-3 mt-0.5 p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors disabled:opacity-50 shrink-0"
             aria-label="Close drawer"
           >
             ✕
@@ -990,12 +1050,15 @@ function RecordPaymentDrawer({
         {/* Scrollable form body rendered with key to re-mount on record change */}
         {open && (
           <RecordPaymentDrawerForm
-            key={editRecord ? `edit-${editRecord.id}` : "create"}
+            key={editRecord ? `edit-${editRecord.id}` : `create-${defaultYear}`}
             editRecord={editRecord}
+            defaultYear={defaultYear}
             allBusinesses={allBusinesses}
             existingRecords={existingRecords}
             onClose={onClose}
             onSave={onSave}
+            onSwitchToEdit={onSwitchToEdit}
+            onSubmittingChange={setDrawerBusy}
           />
         )}
       </div>
@@ -1045,30 +1108,52 @@ function ToastNotification({
 // ─────────────────────────────────────────────────────────────────────────────
 export default function PaymentManagementPage() {
   // ── State ─────────────────────────────────────────────────────────────────
-  const [records, setRecords] = useState<PaymentRecord[]>(INITIAL_PAYMENT_RECORDS);
+  const [records, setRecords] = useState<PaymentRecord[]>([]);
   const [search, setSearch] = useState("");
-  const [yearFilter, setYearFilter] = useState<number | "all">(DEFAULT_PAYMENT_YEAR);
+  const [yearFilter, setYearFilter] = useState<number | "all">(CURRENT_COLOMBO_YEAR);
   const [statusFilter, setStatusFilter] = useState<"all" | "paid" | "unpaid">("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
   const [page, setPage] = useState(1);
 
   // Drawer & modal controls
+  const { user } = useAuth();
+  const [liveBusinesses, setLiveBusinesses] = useState<Business[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<PaymentRecord | null>(null);
   const [viewingRecord, setViewingRecord] = useState<PaymentRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Sync with backend API
+  // Sync strictly with live backend API
   useEffect(() => {
     let active = true;
     const year = yearFilter === "all" ? undefined : yearFilter;
-    fetchPayments({ year, limit: 100 }).then((res) => {
-      if (active && res && res.payments && res.payments.length > 0) {
-        setRecords(res.payments);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      setLoading(true);
+      setErrorMsg(null);
+      Promise.all([
+        fetchPayments({ year, limit: 200 }),
+        fetchBusinesses({ limit: 200 }),
+      ])
+        .then(([payRes, bizRes]) => {
+          if (!active) return;
+          setRecords((payRes.payments ?? []) as PaymentRecord[]);
+          setLiveBusinesses((bizRes.businesses ?? []) as Business[]);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setRecords([]);
+          setLiveBusinesses([]);
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load payment records.");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
   }, [yearFilter]);
 
@@ -1086,7 +1171,8 @@ export default function PaymentManagementPage() {
       const matchesSearch =
         !q ||
         r.businessName.toLowerCase().includes(q) ||
-        r.registrationNumber.toLowerCase().includes(q);
+        r.registrationNumber.toLowerCase().includes(q) ||
+        (r.receiptNumber && r.receiptNumber.toLowerCase().includes(q));
 
       const matchesYear =
         yearFilter === "all" || r.feeYear === Number(yearFilter);
@@ -1107,7 +1193,7 @@ export default function PaymentManagementPage() {
 
   const hasActiveFilters =
     search.trim() !== "" ||
-    yearFilter !== DEFAULT_PAYMENT_YEAR ||
+    yearFilter !== CURRENT_COLOMBO_YEAR ||
     statusFilter !== "all" ||
     typeFilter !== "all";
 
@@ -1134,7 +1220,7 @@ export default function PaymentManagementPage() {
 
   const handleResetFilters = () => {
     setSearch("");
-    setYearFilter(DEFAULT_PAYMENT_YEAR);
+    setYearFilter(CURRENT_COLOMBO_YEAR);
     setStatusFilter("all");
     setTypeFilter("all");
     setPage(1);
@@ -1150,46 +1236,66 @@ export default function PaymentManagementPage() {
     setDrawerOpen(true);
   };
 
-  const handleSavePayment = async (savedRecord: PaymentRecord, isUpdate: boolean) => {
+  const handleSavePayment = async (
+    savedRecord: PaymentRecord,
+    isUpdate: boolean
+  ): Promise<boolean> => {
+    setErrorMsg(null);
     if (isUpdate) {
-      setRecords((prev) =>
-        prev.map((r) => (r.id === savedRecord.id ? savedRecord : r))
-      );
-      setToastMessage(
-        `Payment record for "${savedRecord.businessName}" updated successfully.`
-      );
-      try {
-        await updatePayment(savedRecord.id, {
+      if (editingRecord?.status === "paid" && savedRecord.status === "unpaid") {
+        if (user?.role !== "ADMIN") {
+          throw new Error("Only a System Administrator can reverse a settled receipt.");
+        }
+        const confirmed = window.confirm(
+          `Reverse paid receipt ${editingRecord.receiptNumber || editingRecord.id}? The original receipt will stay in history marked as REVERSED.`
+        );
+        if (!confirmed) return false;
+        const reason = window.prompt("Enter mandatory reversal reason (at least 5 characters):");
+        if (!reason || reason.trim().length < 5) {
+          throw new Error("A reversal reason of at least 5 characters is required.");
+        }
+        await reversePayment(savedRecord.id, reason.trim());
+        setRecords((prev) => prev.filter((r) => r.id !== savedRecord.id));
+        setToastMessage(`Payment receipt reversed for "${savedRecord.businessName}".`);
+      } else {
+        const updated = await updatePayment(savedRecord.id, {
           amount: savedRecord.amount,
           status: savedRecord.status,
           paymentDate: savedRecord.paymentDate,
-          receiptNumber: savedRecord.receiptNumber,
+          receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
           notes: savedRecord.notes,
         });
-      } catch (err) {
-        console.warn("Backend payment update failed:", err);
+        setRecords((prev) =>
+          prev.map((r) => (r.id === updated.id ? (updated as PaymentRecord) : r))
+        );
+        setToastMessage(
+          `Payment record for "${updated.businessName}" (FY ${updated.feeYear}) updated successfully.`
+        );
       }
     } else {
-      setRecords((prev) => [savedRecord, ...prev]);
-      setToastMessage(
-        `Annual fee payment recorded for "${savedRecord.businessName}".`
-      );
-      try {
-        await recordPayment({
-          businessId: savedRecord.businessId,
-          feeYear: savedRecord.feeYear,
-          amount: savedRecord.amount,
-          status: savedRecord.status,
-          paymentDate: savedRecord.paymentDate,
-          receiptNumber: savedRecord.receiptNumber,
-          notes: savedRecord.notes,
-        });
-      } catch (err) {
-        console.warn("Backend payment record failed:", err);
+      const created = await recordPayment({
+        businessId: savedRecord.businessId,
+        feeYear: savedRecord.feeYear,
+        amount: savedRecord.amount,
+        status: savedRecord.status,
+        paymentDate: savedRecord.paymentDate,
+        receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
+        notes: savedRecord.notes,
+      });
+      if (yearFilter !== "all" && yearFilter !== created.feeYear) {
+        setYearFilter(created.feeYear);
+      } else {
+        setRecords((prev) => [created as PaymentRecord, ...prev]);
       }
+      setToastMessage(
+        created.receiptNumber
+          ? `Payment recorded for "${created.businessName}" (FY ${created.feeYear}, Receipt: ${created.receiptNumber}).`
+          : `Annual fee record saved for "${created.businessName}" (FY ${created.feeYear}).`
+      );
     }
     setDrawerOpen(false);
     setEditingRecord(null);
+    return true;
   };
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1243,7 +1349,7 @@ export default function PaymentManagementPage() {
                 ? "Total fee obligations across all years"
                 : `Eligible registered businesses for FY ${yearFilter}`
             }
-            icon="🏪"
+            icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
             variant="default"
           />
           <StatCard
@@ -1254,7 +1360,7 @@ export default function PaymentManagementPage() {
                 ? "Total settled annual payments"
                 : `Businesses that completed payments for ${yearFilter}`
             }
-            icon="✅"
+            icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
             variant="success"
           />
           <StatCard
@@ -1265,7 +1371,7 @@ export default function PaymentManagementPage() {
                 ? "Total outstanding fee balances"
                 : `Businesses with pending fees for ${yearFilter}`
             }
-            icon="⏳"
+            icon={<Clock className="h-5 w-5" strokeWidth={1.75} />}
             variant="warning"
           />
           <StatCard
@@ -1276,7 +1382,7 @@ export default function PaymentManagementPage() {
                 ? "Cumulative garbage fee revenue collected"
                 : `Total revenue collected in FY ${yearFilter}`
             }
-            icon="💰"
+            icon={<Coins className="h-5 w-5" strokeWidth={1.75} />}
             variant="revenue"
           />
         </div>
@@ -1299,18 +1405,17 @@ export default function PaymentManagementPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="payment-search"
                 type="search"
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
-                placeholder="Search by business name or registration number..."
+                placeholder="Search by business name, registration no., or receipt no...."
                 className="w-full rounded border border-[#dcc6c4] bg-white pl-9 pr-8 py-2 text-sm text-[#4a4a4a] placeholder:text-[#c0a8a6] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#800000]/30"
                 aria-label="Search payment records"
               />
@@ -1318,10 +1423,10 @@ export default function PaymentManagementPage() {
                 <button
                   type="button"
                   onClick={() => handleSearchChange("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] text-xs p-0.5"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] p-0.5"
                   aria-label="Clear search"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -1451,28 +1556,31 @@ export default function PaymentManagementPage() {
             >
               <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Registration No.
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Reg. No.
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Type
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Fee Year
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Year
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Annual Fee (LKR)
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap text-right">
+                    Fee (LKR)
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Date
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Paid On
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-3.5 py-3 whitespace-nowrap text-right shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
                     Actions
                   </th>
                 </tr>
@@ -1481,56 +1589,83 @@ export default function PaymentManagementPage() {
                 {paginatedRecords.map((record) => (
                   <tr
                     key={record.id}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
                     {/* Business Name */}
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[13px] text-[#5a0000] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[175px]">
+                      <span className="font-semibold text-[13px] text-[#5a0000] leading-snug whitespace-normal block">
                         {record.businessName}
                       </span>
                     </td>
 
                     {/* Registration No */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3">
                       <span className="font-mono text-[11px] text-[#8a5a58] whitespace-nowrap">
                         {record.registrationNumber}
                       </span>
                     </td>
 
                     {/* Business Type */}
-                    <td className="px-5 py-3">
-                      <span className="text-[12px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[180px]">
+                      <span className="text-[12px] text-[#5a0000] font-medium leading-snug whitespace-normal block">
                         {record.businessType}
                       </span>
                     </td>
 
                     {/* Fee Year */}
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap font-medium text-[#5a0000]">
+                    <td className="px-3 py-3 text-[12.5px] whitespace-nowrap font-medium text-[#5a0000]">
                       FY {record.feeYear}
                     </td>
 
                     {/* Annual Fee Amount (LKR) */}
-                    <td className="px-5 py-3 text-right font-medium text-[13px] whitespace-nowrap">
+                    <td className="px-3 py-3 text-right font-medium text-[12.5px] tabular-nums whitespace-nowrap">
                       {formatLKR(record.amount)}
                     </td>
 
                     {/* Status Badge */}
-                    <td className="px-5 py-3">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <PaymentStatusBadge status={record.status} />
                     </td>
 
                     {/* Payment Date */}
-                    <td className="px-5 py-3 text-[13px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3 py-3 text-[12.5px] text-[#8a5a58] whitespace-nowrap">
                       {formatDate(record.paymentDate)}
                     </td>
 
-                    {/* Actions Menu */}
-                    <td className="px-5 py-3 text-right">
-                      <ActionMenu
-                        record={record}
-                        onView={setViewingRecord}
-                        onUpdatePayment={handleOpenEditDrawer}
-                      />
+                    {/* Actions */}
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setViewingRecord(record)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
+                          aria-label={`View details for ${record.businessName}`}
+                        >
+                          <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                          <span>View</span>
+                        </button>
+                        {record.status === "unpaid" ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditDrawer(record)}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors cursor-pointer"
+                            aria-label={`Mark FY ${record.feeYear} payment as paid for ${record.businessName}`}
+                          >
+                            <CreditCard className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                            <span>Mark Paid</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditDrawer(record)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
+                            aria-label={`Update FY ${record.feeYear} payment for ${record.businessName}`}
+                          >
+                            <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                            <span>Update</span>
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1550,11 +1685,11 @@ export default function PaymentManagementPage() {
         {/* Data Source Footnote */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying mock payment data for development. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/payments?year={yearFilter}
-            </code>{" "}
-            when the backend API is connected.
+            {loading
+              ? "Loading live payment records..."
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : "Showing live payment records from Balangoda Urban Council database. Receipt numbers are generated automatically on the server."}
           </p>
         </div>
       </section>
@@ -1565,13 +1700,17 @@ export default function PaymentManagementPage() {
       <RecordPaymentDrawer
         open={drawerOpen}
         editRecord={editingRecord}
-        allBusinesses={MOCK_BUSINESSES}
+        defaultYear={yearFilter === "all" ? CURRENT_COLOMBO_YEAR : yearFilter}
+        allBusinesses={liveBusinesses}
         existingRecords={records}
         onClose={() => {
           setDrawerOpen(false);
           setEditingRecord(null);
         }}
         onSave={handleSavePayment}
+        onSwitchToEdit={(existing) => {
+          setEditingRecord(existing);
+        }}
       />
 
       {/* ──────────────────────────────────────────────────────────────────── */}
