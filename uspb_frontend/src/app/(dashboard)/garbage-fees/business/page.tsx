@@ -22,6 +22,7 @@
 
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   Eye,
   PauseCircle,
@@ -49,6 +50,7 @@ import {
   toggleBusinessStatus,
 } from "@/services/garbageFeeService";
 import {
+  extractApiError,
   getColomboToday,
   isValidOptionalNic,
   isValidPhoneNumber,
@@ -179,65 +181,6 @@ function Pagination({
           →
         </button>
       </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Sub-component: Row Action Menu
-// ─────────────────────────────────────────────────────────────────────────────
-function ActionMenu({
-  business,
-  onView,
-}: {
-  business: Business;
-  onView: (b: Business) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  return (
-    <div className="relative" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors"
-        aria-label={`Actions for ${business.businessName}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-      >
-        <span className="text-lg leading-none">⋯</span>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-[#f0e6e5] bg-white shadow-[0_4px_16px_rgba(90,0,0,0.12)] py-1"
-        >
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              onView(business);
-              setOpen(false);
-            }}
-            className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
-          >
-            <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> View Details
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -409,13 +352,14 @@ function AddBusinessDrawer({
 }: {
   open: boolean;
   onClose: () => void;
-  onSuccess: (business: Business) => void;
+  onSuccess: (business: Business) => Promise<void>;
   existingRegNumbers: string[];
 }) {
   const [form, setForm] = useState<AddBusinessFormData>(EMPTY_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
 
   // Focus input on open
@@ -498,11 +442,15 @@ function AddBusinessDrawer({
     if (errors[name as keyof FormErrors]) {
       setErrors((prev) => ({ ...prev, [name]: undefined }));
     }
+    if (serverError) {
+      setServerError(null);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitted(true);
+    setServerError(null);
     const errs = validate();
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
@@ -527,6 +475,8 @@ function AddBusinessDrawer({
 
     try {
       await onSuccess(newBusiness);
+    } catch (err) {
+      setServerError(extractApiError(err, "Could not register business. Please check the form and try again."));
     } finally {
       setSubmitting(false);
     }
@@ -809,6 +759,29 @@ function AddBusinessDrawer({
           </div>
         </form>
 
+        {/* ── Inline Server Error Banner (Always Visible Above Footer) ────── */}
+        {serverError && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="shrink-0 mx-6 mb-3 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2.5"
+          >
+            <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+            <div className="flex-1 leading-relaxed">
+              <p className="font-semibold text-red-900">Could not save business</p>
+              <p className="mt-0.5">{serverError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setServerError(null)}
+              className="p-0.5 rounded text-red-700 hover:bg-red-100 transition-colors shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          </div>
+        )}
+
         {/* ── Drawer Footer ───────────────────────────────────────────────── */}
         <div className="shrink-0 px-6 py-4 border-t border-[#f0e6e5] bg-white flex items-center justify-end gap-3">
           <button
@@ -978,25 +951,21 @@ export default function BusinessManagementPage() {
 
   const handleBusinessAdded = useCallback(async (newBusiness: Business) => {
     setErrorMsg(null);
-    try {
-      const created = await createBusiness({
-        registrationNumber: newBusiness.registrationNumber || undefined,
-        businessName: newBusiness.businessName,
-        ownerName: newBusiness.ownerName,
-        ownerIdNumber: newBusiness.ownerIdNumber,
-        businessType: newBusiness.businessType,
-        categorySinhalaName: newBusiness.categorySinhalaName,
-        price: newBusiness.price,
-        address: newBusiness.address,
-        contactNumber: newBusiness.contactNumber,
-        status: newBusiness.status,
-      });
-      setBusinesses((prev) => [created as Business, ...prev]);
-      setDrawerOpen(false);
-      setToast(`"${created.businessName}" (${created.registrationNumber}) registered successfully.`);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Could not register business.");
-    }
+    const created = await createBusiness({
+      registrationNumber: newBusiness.registrationNumber || undefined,
+      businessName: newBusiness.businessName,
+      ownerName: newBusiness.ownerName,
+      ownerIdNumber: newBusiness.ownerIdNumber,
+      businessType: newBusiness.businessType,
+      categorySinhalaName: newBusiness.categorySinhalaName,
+      price: newBusiness.price,
+      address: newBusiness.address,
+      contactNumber: newBusiness.contactNumber,
+      status: newBusiness.status,
+    });
+    setBusinesses((prev) => [created as Business, ...prev]);
+    setDrawerOpen(false);
+    setToast(`"${created.businessName}" (${created.registrationNumber}) registered successfully.`);
   }, []);
 
   void toggleBusinessStatus;

@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
-import { Building2, Check, X } from "lucide-react";
+import { AlertTriangle, Building2, Check, X } from "lucide-react";
+import { extractApiError } from "@/lib/garbageFeeUtils";
 import {
   BUSINESS_CATEGORIES,
   BusinessCategory,
@@ -77,6 +78,7 @@ export function RegisterBusinessModal({
   const [errors, setErrors] = useState<FormErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const modalRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
@@ -201,6 +203,7 @@ export function RegisterBusinessModal({
         : 0;
 
     setSubmitting(true);
+    setServerError(null);
 
     try {
       await onSubmit({
@@ -218,7 +221,7 @@ export function RegisterBusinessModal({
       });
       onClose();
     } catch (err) {
-      console.error("Failed to register business:", err);
+      setServerError(extractApiError(err, "Could not register business. Please check the form and try again."));
     } finally {
       setSubmitting(false);
     }
@@ -661,6 +664,29 @@ export function RegisterBusinessModal({
             </div>
           </div>
         </form>
+
+        {/* ── Inline Server Error Banner (Always Visible Above Footer) ── */}
+        {serverError && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="shrink-0 mx-6 mb-3 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2.5"
+          >
+            <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+            <div className="flex-1 leading-relaxed">
+              <p className="font-semibold text-red-900">Could not register business</p>
+              <p className="mt-0.5">{serverError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setServerError(null)}
+              className="p-0.5 rounded text-red-700 hover:bg-red-100 transition-colors shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          </div>
+        )}
 
         {/* ── Modal Footer ── */}
         <div className="shrink-0 px-6 py-3.5 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-xl flex items-center justify-between gap-3">

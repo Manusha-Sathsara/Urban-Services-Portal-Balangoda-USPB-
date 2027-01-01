@@ -39,7 +39,6 @@ import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import {
   BUSINESS_TYPES,
-  DEFAULT_PAYMENT_YEAR,
   computePaymentStats,
   type PaymentRecord,
   type Business,
@@ -52,6 +51,7 @@ import {
   reversePayment,
 } from "@/services/garbageFeeService";
 import {
+  extractApiError,
   formatColomboDate,
   getColomboToday,
   getColomboYear,
@@ -476,16 +476,22 @@ interface PaymentDrawerErrors {
 
 function RecordPaymentDrawerForm({
   editRecord,
+  defaultYear,
   allBusinesses,
   existingRecords,
   onClose,
   onSave,
+  onSwitchToEdit,
+  onSubmittingChange,
 }: {
   editRecord: PaymentRecord | null;
+  defaultYear: number;
   allBusinesses: Business[];
   existingRecords: PaymentRecord[];
   onClose: () => void;
-  onSave: (record: PaymentRecord, isUpdate: boolean) => void;
+  onSave: (record: PaymentRecord, isUpdate: boolean) => Promise<boolean>;
+  onSwitchToEdit: (record: PaymentRecord) => void;
+  onSubmittingChange: (busy: boolean) => void;
 }) {
   const isEditMode = editRecord !== null;
 
@@ -494,7 +500,7 @@ function RecordPaymentDrawerForm({
     businessId: editRecord ? editRecord.businessId : "",
     registrationNumber: editRecord ? editRecord.registrationNumber : "",
     businessType: editRecord ? editRecord.businessType : "",
-    feeYear: editRecord ? editRecord.feeYear : DEFAULT_PAYMENT_YEAR,
+    feeYear: editRecord ? editRecord.feeYear : defaultYear,
     amount: editRecord ? String(editRecord.amount) : "",
     status: editRecord
       ? editRecord.status === "unpaid"
@@ -509,6 +515,62 @@ function RecordPaymentDrawerForm({
   const [errors, setErrors] = useState<PaymentDrawerErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [remoteCheck, setRemoteCheck] = useState<{
+    key: string;
+    record: PaymentRecord | null;
+  }>({ key: "", record: null });
+
+  const selectionKey =
+    !isEditMode && form.businessId && form.feeYear
+      ? `${form.businessId}:${form.feeYear}`
+      : "";
+
+  // Check the live backend for an existing active record for (businessId, feeYear)
+  // so selecting a different year than the page filter still catches duplicates
+  // and offers a one-click jump to update that existing record.
+  useEffect(() => {
+    if (!selectionKey) return;
+    let active = true;
+    fetchPayments({
+      businessId: form.businessId,
+      year: Number(form.feeYear),
+      limit: 1,
+    })
+      .then((res) => {
+        if (!active) return;
+        const first = (res.payments ?? [])[0] as PaymentRecord | undefined;
+        setRemoteCheck({ key: selectionKey, record: first ?? null });
+      })
+      .catch(() => {
+        if (!active) return;
+        setRemoteCheck({ key: selectionKey, record: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, [selectionKey, form.businessId, form.feeYear]);
+
+  const localDuplicate = useMemo(() => {
+    if (isEditMode || !form.businessId || !form.feeYear) return null;
+    return (
+      existingRecords.find(
+        (r) => r.businessId === form.businessId && r.feeYear === Number(form.feeYear)
+      ) ?? null
+    );
+  }, [isEditMode, existingRecords, form.businessId, form.feeYear]);
+
+  const existingMatch =
+    !isEditMode && selectionKey
+      ? remoteCheck.key === selectionKey
+        ? remoteCheck.record
+        : localDuplicate
+      : null;
+
+  const setBusy = (busy: boolean) => {
+    setSubmitting(busy);
+    onSubmittingChange(busy);
+  };
 
   // Close on Escape key
   useEffect(() => {
@@ -546,6 +608,7 @@ function RecordPaymentDrawerForm({
     if (errors.businessId || errors.duplicate) {
       setErrors((prev) => ({ ...prev, businessId: undefined, duplicate: undefined }));
     }
+    if (serverError) setServerError(null);
   }
 
   function handleInputChange(
@@ -560,6 +623,7 @@ function RecordPaymentDrawerForm({
         duplicate: undefined,
       }));
     }
+    if (serverError) setServerError(null);
   }
 
   function handleStatusChange(e: React.ChangeEvent<HTMLSelectElement>) {
@@ -572,6 +636,7 @@ function RecordPaymentDrawerForm({
     if (errors.status || errors.paymentDate) {
       setErrors((prev) => ({ ...prev, status: undefined, paymentDate: undefined }));
     }
+    if (serverError) setServerError(null);
   }
 
   function validate(): PaymentDrawerErrors {
@@ -596,18 +661,12 @@ function RecordPaymentDrawerForm({
       }
     }
 
-    // Check for duplicate record for the same business and year (if not editing that record)
-    if (form.businessId && form.feeYear) {
-      const duplicate = existingRecords.find(
-        (r) =>
-          r.businessId === form.businessId &&
-          r.feeYear === Number(form.feeYear) &&
-          (!isEditMode || r.id !== editRecord?.id)
-      );
-
-      if (duplicate) {
-        errs.duplicate = `An annual fee record (${duplicate.id} - ${duplicate.status.toUpperCase()}) already exists for this business in FY ${form.feeYear}. Please update the existing record instead of creating a duplicate.`;
-      }
+    // Check against live backend match (falls back to loaded records if pending)
+    if (!isEditMode && existingMatch) {
+      errs.duplicate =
+        existingMatch.status === "unpaid"
+          ? `An unpaid fee record already exists for FY ${existingMatch.feeYear}. Use the button below to mark that record as Paid.`
+          : `FY ${existingMatch.feeYear} is already marked Paid${existingMatch.receiptNumber ? ` (Receipt: ${existingMatch.receiptNumber})` : ""}.`;
     }
 
     return errs;
@@ -616,14 +675,18 @@ function RecordPaymentDrawerForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitted(true);
+    setServerError(null);
     const errs = validate();
 
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
+      if (!errs.duplicate) {
+        setServerError("Please fix the highlighted fields above before saving.");
+      }
       return;
     }
 
-    setSubmitting(true);
+    setBusy(true);
 
     const selectedBiz = allBusinesses.find((b) => b.id === form.businessId);
     const businessName = selectedBiz
@@ -649,8 +712,10 @@ function RecordPaymentDrawerForm({
 
     try {
       await onSave(savedRecord, isEditMode);
+    } catch (err) {
+      setServerError(extractApiError(err, "Could not save payment record. Please try again."));
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   }
 
@@ -673,17 +738,6 @@ function RecordPaymentDrawerForm({
         noValidate
         className="flex-1 overflow-y-auto px-6 py-5 space-y-6"
       >
-        {/* Duplicate Record Warning */}
-        {submitted && errors.duplicate && (
-          <div
-            className="rounded-lg border border-red-300 bg-red-50 p-3.5 text-xs text-red-800 leading-relaxed flex items-start gap-2.5"
-            role="alert"
-          >
-            <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
-            <span>{errors.duplicate}</span>
-          </div>
-        )}
-
         {/* ── Section 1: Business Information ──────────────────────────── */}
         <section>
           <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#8a5a58] mb-4 pb-2 border-b border-[#f0e6e5]">
@@ -905,6 +959,73 @@ function RecordPaymentDrawerForm({
         </div>
       </form>
 
+      {/* Pinned Duplicate-Year Recovery Notice (Always Visible Above Footer) */}
+      {!isEditMode && existingMatch && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className={`shrink-0 mx-6 mb-3 rounded-lg border p-3.5 text-xs leading-relaxed flex items-start gap-2.5 ${
+            existingMatch.status === "unpaid"
+              ? "border-amber-300 bg-amber-50 text-amber-950"
+              : "border-red-300 bg-red-50 text-red-900"
+          }`}
+        >
+          <AlertTriangle
+            className={`h-4 w-4 shrink-0 mt-0.5 ${
+              existingMatch.status === "unpaid" ? "text-amber-700" : "text-red-700"
+            }`}
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <div className="flex-1 space-y-2">
+            <div>
+              <p className="font-semibold">
+                {existingMatch.status === "unpaid"
+                  ? `FY ${existingMatch.feeYear} fee record already exists (Unpaid)`
+                  : `FY ${existingMatch.feeYear} payment already recorded (Paid)`}
+              </p>
+              <p className="mt-0.5">
+                {existingMatch.status === "unpaid"
+                  ? `${existingMatch.businessName} already has an unpaid FY ${existingMatch.feeYear} assessment (${formatLKR(existingMatch.amount)}). Update that record instead of creating a duplicate.`
+                  : `${existingMatch.businessName} is already marked Paid${existingMatch.receiptNumber ? ` (Receipt: ${existingMatch.receiptNumber})` : ""}${existingMatch.paymentDate ? ` on ${formatDate(existingMatch.paymentDate)}` : ""}.`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSwitchToEdit(existingMatch)}
+              className="inline-flex items-center gap-1.5 rounded border border-[#800000] bg-[#800000] px-3 py-1.5 text-[11.5px] font-semibold text-white hover:bg-[#5a0000] transition-colors cursor-pointer"
+            >
+              {existingMatch.status === "unpaid"
+                ? `Mark Existing FY ${existingMatch.feeYear} as Paid`
+                : `Open Existing FY ${existingMatch.feeYear} Record`}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Pinned Inline Validation / Server Error Alert (Always Visible Above Footer) */}
+      {serverError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="shrink-0 mx-6 mb-3 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2.5"
+        >
+          <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+          <div className="flex-1 leading-relaxed">
+            <p className="font-semibold text-red-900">Could not save payment</p>
+            <p className="mt-0.5">{serverError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setServerError(null)}
+            className="p-0.5 rounded text-red-700 hover:bg-red-100 transition-colors shrink-0"
+            aria-label="Dismiss error"
+          >
+            <X className="h-3.5 w-3.5" strokeWidth={2} />
+          </button>
+        </div>
+      )}
+
       {/* Drawer Footer */}
       <div className="shrink-0 px-6 py-4 border-t border-[#f0e6e5] bg-white flex items-center justify-end gap-3">
         <button
@@ -947,19 +1068,24 @@ function RecordPaymentDrawerForm({
 function RecordPaymentDrawer({
   open,
   editRecord,
+  defaultYear,
   allBusinesses,
   existingRecords,
   onClose,
   onSave,
+  onSwitchToEdit,
 }: {
   open: boolean;
   editRecord: PaymentRecord | null;
+  defaultYear: number;
   allBusinesses: Business[];
   existingRecords: PaymentRecord[];
   onClose: () => void;
-  onSave: (record: PaymentRecord, isUpdate: boolean) => void;
+  onSave: (record: PaymentRecord, isUpdate: boolean) => Promise<boolean>;
+  onSwitchToEdit: (record: PaymentRecord) => void;
 }) {
   const isEditMode = editRecord !== null;
+  const [drawerBusy, setDrawerBusy] = useState(false);
 
   return (
     <>
@@ -968,7 +1094,7 @@ function RecordPaymentDrawer({
         className={`fixed inset-0 z-40 bg-[#1a0000]/40 backdrop-blur-sm transition-opacity duration-300 ${
           open ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
-        onClick={onClose}
+        onClick={() => !drawerBusy && onClose()}
         aria-hidden="true"
       />
 
@@ -995,8 +1121,9 @@ function RecordPaymentDrawer({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            className="ml-3 mt-0.5 p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors shrink-0"
+            onClick={() => !drawerBusy && onClose()}
+            disabled={drawerBusy}
+            className="ml-3 mt-0.5 p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors disabled:opacity-50 shrink-0"
             aria-label="Close drawer"
           >
             ✕
@@ -1006,12 +1133,15 @@ function RecordPaymentDrawer({
         {/* Scrollable form body rendered with key to re-mount on record change */}
         {open && (
           <RecordPaymentDrawerForm
-            key={editRecord ? `edit-${editRecord.id}` : "create"}
+            key={editRecord ? `edit-${editRecord.id}` : `create-${defaultYear}`}
             editRecord={editRecord}
+            defaultYear={defaultYear}
             allBusinesses={allBusinesses}
             existingRecords={existingRecords}
             onClose={onClose}
             onSave={onSave}
+            onSwitchToEdit={onSwitchToEdit}
+            onSubmittingChange={setDrawerBusy}
           />
         )}
       </div>
@@ -1146,7 +1276,7 @@ export default function PaymentManagementPage() {
 
   const hasActiveFilters =
     search.trim() !== "" ||
-    yearFilter !== DEFAULT_PAYMENT_YEAR ||
+    yearFilter !== CURRENT_COLOMBO_YEAR ||
     statusFilter !== "all" ||
     typeFilter !== "all";
 
@@ -1173,7 +1303,7 @@ export default function PaymentManagementPage() {
 
   const handleResetFilters = () => {
     setSearch("");
-    setYearFilter(DEFAULT_PAYMENT_YEAR);
+    setYearFilter(CURRENT_COLOMBO_YEAR);
     setStatusFilter("all");
     setTypeFilter("all");
     setPage(1);
@@ -1189,62 +1319,66 @@ export default function PaymentManagementPage() {
     setDrawerOpen(true);
   };
 
-  const handleSavePayment = async (savedRecord: PaymentRecord, isUpdate: boolean) => {
+  const handleSavePayment = async (
+    savedRecord: PaymentRecord,
+    isUpdate: boolean
+  ): Promise<boolean> => {
     setErrorMsg(null);
-    try {
-      if (isUpdate) {
-        if (editingRecord?.status === "paid" && savedRecord.status === "unpaid") {
-          if (user?.role !== "ADMIN") {
-            throw new Error("Only a System Administrator can reverse a settled receipt.");
-          }
-          const confirmed = window.confirm(
-            `Reverse paid receipt ${editingRecord.receiptNumber || editingRecord.id}? The original receipt will stay in history marked as REVERSED.`
-          );
-          if (!confirmed) return;
-          const reason = window.prompt("Enter mandatory reversal reason (at least 5 characters):");
-          if (!reason || reason.trim().length < 5) {
-            throw new Error("A reversal reason of at least 5 characters is required.");
-          }
-          await reversePayment(savedRecord.id, reason.trim());
-          setRecords((prev) => prev.filter((r) => r.id !== savedRecord.id));
-          setToastMessage(`Payment receipt reversed for "${savedRecord.businessName}".`);
-        } else {
-          const updated = await updatePayment(savedRecord.id, {
-            amount: savedRecord.amount,
-            status: savedRecord.status,
-            paymentDate: savedRecord.paymentDate,
-            receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
-            notes: savedRecord.notes,
-          });
-          setRecords((prev) =>
-            prev.map((r) => (r.id === updated.id ? (updated as PaymentRecord) : r))
-          );
-          setToastMessage(
-            `Payment record for "${updated.businessName}" updated successfully.`
-          );
+    if (isUpdate) {
+      if (editingRecord?.status === "paid" && savedRecord.status === "unpaid") {
+        if (user?.role !== "ADMIN") {
+          throw new Error("Only a System Administrator can reverse a settled receipt.");
         }
+        const confirmed = window.confirm(
+          `Reverse paid receipt ${editingRecord.receiptNumber || editingRecord.id}? The original receipt will stay in history marked as REVERSED.`
+        );
+        if (!confirmed) return false;
+        const reason = window.prompt("Enter mandatory reversal reason (at least 5 characters):");
+        if (!reason || reason.trim().length < 5) {
+          throw new Error("A reversal reason of at least 5 characters is required.");
+        }
+        await reversePayment(savedRecord.id, reason.trim());
+        setRecords((prev) => prev.filter((r) => r.id !== savedRecord.id));
+        setToastMessage(`Payment receipt reversed for "${savedRecord.businessName}".`);
       } else {
-        const created = await recordPayment({
-          businessId: savedRecord.businessId,
-          feeYear: savedRecord.feeYear,
+        const updated = await updatePayment(savedRecord.id, {
           amount: savedRecord.amount,
           status: savedRecord.status,
           paymentDate: savedRecord.paymentDate,
           receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
           notes: savedRecord.notes,
         });
-        setRecords((prev) => [created as PaymentRecord, ...prev]);
+        setRecords((prev) =>
+          prev.map((r) => (r.id === updated.id ? (updated as PaymentRecord) : r))
+        );
         setToastMessage(
-          created.receiptNumber
-            ? `Payment recorded for "${created.businessName}" (Receipt: ${created.receiptNumber}).`
-            : `Annual fee record saved for "${created.businessName}".`
+          `Payment record for "${updated.businessName}" (FY ${updated.feeYear}) updated successfully.`
         );
       }
-      setDrawerOpen(false);
-      setEditingRecord(null);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Could not save payment record.");
+    } else {
+      const created = await recordPayment({
+        businessId: savedRecord.businessId,
+        feeYear: savedRecord.feeYear,
+        amount: savedRecord.amount,
+        status: savedRecord.status,
+        paymentDate: savedRecord.paymentDate,
+        receiptNumber: user?.role === "ADMIN" ? savedRecord.receiptNumber : undefined,
+        notes: savedRecord.notes,
+      });
+      if (yearFilter !== "all" && yearFilter !== created.feeYear) {
+        setYearFilter(created.feeYear);
+      } else {
+        setRecords((prev) => [created as PaymentRecord, ...prev]);
+      }
+      setToastMessage(
+        created.receiptNumber
+          ? `Payment recorded for "${created.businessName}" (FY ${created.feeYear}, Receipt: ${created.receiptNumber}).`
+          : `Annual fee record saved for "${created.businessName}" (FY ${created.feeYear}).`
+      );
     }
+    setDrawerOpen(false);
+    setEditingRecord(null);
+    return true;
   };
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1622,6 +1756,7 @@ export default function PaymentManagementPage() {
       <RecordPaymentDrawer
         open={drawerOpen}
         editRecord={editingRecord}
+        defaultYear={yearFilter === "all" ? CURRENT_COLOMBO_YEAR : yearFilter}
         allBusinesses={liveBusinesses}
         existingRecords={records}
         onClose={() => {
@@ -1629,6 +1764,9 @@ export default function PaymentManagementPage() {
           setEditingRecord(null);
         }}
         onSave={handleSavePayment}
+        onSwitchToEdit={(existing) => {
+          setEditingRecord(existing);
+        }}
       />
 
       {/* ──────────────────────────────────────────────────────────────────── */}
