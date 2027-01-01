@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/BalangodaUC/uspb_backend/internal/modules/envcert"
 	"github.com/BalangodaUC/uspb_backend/pkg/database"
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
@@ -42,6 +43,19 @@ func (jr *JobRunner) StartCronJobs() {
 	})
 	if err != nil {
 		log.Printf("[CRON ERROR] Failed to register monthly assessment job: %v", err)
+		return
+	}
+
+	// Daily job at 01:00 Asia/Colombo to flag expired environmental certificates promptly
+	_, err = jr.cron.AddFunc("0 1 * * *", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := jr.RunEnvCertExpiryCheck(ctx); err != nil {
+			log.Printf("[CRON ERROR] Daily environmental certificate expiry check failed: %v", err)
+		}
+	})
+	if err != nil {
+		log.Printf("[CRON ERROR] Failed to register daily environmental certificate expiry job: %v", err)
 		return
 	}
 
@@ -112,6 +126,25 @@ func (jr *JobRunner) RunMonthlyGarbageFeeRoll(ctx context.Context) error {
 	}
 
 	log.Printf("[CRON] FY %d Garbage Fee roll complete: %d new assessment(s) created, %d unpaid account(s) pending.", year, createdCount, unpaidCount)
+	return nil
+}
+
+// RunEnvCertExpiryCheck flags approved environmental certificates whose expiry date
+// has passed in Asia/Colombo time. Executes under ADMIN + AuthFlow RLS context.
+func (jr *JobRunner) RunEnvCertExpiryCheck(ctx context.Context) error {
+	if jr.db == nil {
+		return nil
+	}
+	repo := envcert.NewRepository(jr.db)
+	res, err := repo.FlagExpired(ctx, envcert.ActorContext{
+		Role:     envcert.RoleAdmin,
+		AuthFlow: true,
+		IP:       "127.0.0.1",
+	})
+	if err != nil {
+		return err
+	}
+	log.Printf("[CRON] Environmental certificate expiry scan (%s): %d certificate(s) marked EXPIRED.", res.CheckedDate, res.ExpiredCount)
 	return nil
 }
 
