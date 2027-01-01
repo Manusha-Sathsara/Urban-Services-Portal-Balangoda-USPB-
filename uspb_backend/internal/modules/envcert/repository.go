@@ -10,12 +10,15 @@ import (
 type EnvironmentalCert struct {
 	ID               int        `db:"id" json:"id"`
 	BusinessName     string     `db:"business_name" json:"business_name"`
+	BusinessNameSi   *string    `db:"business_name_si" json:"business_name_si,omitempty"`
 	RegistrationNo   *string    `db:"registration_no" json:"registration_no,omitempty"`
 	OwnerName        string     `db:"owner_name" json:"owner_name"`
+	OwnerNameSi      *string    `db:"owner_name_si" json:"owner_name_si,omitempty"`
 	OwnerNIC         string     `db:"owner_nic" json:"owner_nic"`
 	ContactPhone     string     `db:"contact_phone" json:"contact_phone"`
 	ContactEmail     *string    `db:"contact_email" json:"contact_email,omitempty"`
 	Address          string     `db:"address" json:"address"`
+	AddressSi        *string    `db:"address_si" json:"address_si,omitempty"`
 	WardNo           *string    `db:"ward_no" json:"ward_no,omitempty"`
 	BusinessCategory string     `db:"business_category" json:"business_category"`
 	Status           string     `db:"status" json:"status"`
@@ -48,8 +51,8 @@ func NewRepository(db *sqlx.DB) Repository {
 func (r *repository) GetAll() ([]EnvironmentalCert, error) {
 	certs := []EnvironmentalCert{}
 	query := `
-		SELECT id, business_name, registration_no, owner_name, owner_nic,
-		       contact_phone, contact_email, address, ward_no, business_category,
+		SELECT id, business_name,business_name_si, registration_no, owner_name, owner_name_si, owner_nic,
+		       contact_phone, contact_email, address, address_si, ward_no, business_category,
 		       status, issued_date, expiry_date, inspection_notes, inspection_date, created_by, created_at, updated_at
 		FROM env_cert_businesses
 		ORDER BY created_at DESC`
@@ -60,8 +63,8 @@ func (r *repository) GetAll() ([]EnvironmentalCert, error) {
 func (r *repository) GetByID(id string) (*EnvironmentalCert, error) {
 	var cert EnvironmentalCert
 	query := `
-		SELECT id, business_name, registration_no, owner_name, owner_nic,
-		       contact_phone, contact_email, address, ward_no, business_category,
+		SELECT id, business_name, business_name_si, registration_no, owner_name, owner_name_si, owner_nic,
+		       contact_phone, contact_email, address, address_si, ward_no, business_category,
 		       status, issued_date, expiry_date, inspection_notes, inspection_date, created_by, created_at, updated_at
 		FROM env_cert_businesses
 		WHERE id = $1`
@@ -75,21 +78,24 @@ func (r *repository) GetByID(id string) (*EnvironmentalCert, error) {
 func (r *repository) Create(cert *EnvironmentalCert) error {
 	query := `
 		INSERT INTO env_cert_businesses (
-			business_name, registration_no, owner_name, owner_nic,
-			contact_phone, contact_email, address, ward_no,
+			business_name, business_name_si, registration_no, owner_name, owner_name_si, owner_nic,
+			contact_phone, contact_email, address, address_si, ward_no,
 			business_category, status, created_by
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 		RETURNING id, created_at, updated_at`
 	return r.db.QueryRow(
 		query,
 		cert.BusinessName,
+		cert.BusinessNameSi,
 		cert.RegistrationNo,
 		cert.OwnerName,
+		cert.OwnerNameSi,
 		cert.OwnerNIC,
 		cert.ContactPhone,
 		cert.ContactEmail,
 		cert.Address,
+		cert.AddressSi,
 		cert.WardNo,
 		cert.BusinessCategory,
 		cert.Status,
@@ -115,8 +121,8 @@ func (r *repository) UpdateInspectionStatus(id int, status string, notes string)
 func (r *repository) GetApproved() ([]EnvironmentalCert, error) {
 	certs := []EnvironmentalCert{}
 	query := `
-		SELECT id, business_name, registration_no, owner_name, owner_nic,
-		       contact_phone, contact_email, address, ward_no, business_category,
+		SELECT id, business_name, business_name_si, registration_no, owner_name, owner_name_si, owner_nic,
+		       contact_phone, contact_email, address, address_si, ward_no, business_category,
 		       status, issued_date, expiry_date, inspection_notes, inspection_date, created_by, created_at, updated_at
 		FROM env_cert_businesses
 		WHERE status = 'APPROVED'
