@@ -15,16 +15,21 @@ import { useEffect, useState } from 'react';
 export interface EnvironmentalCertificate {
   id: number;
   business_name: string;
+  business_name_si?: string;
   owner_name: string;
+  owner_name_si?: string;
   inspection_date: string;
   status: 'PENDING' | 'APPROVED' | 'REJECTED';
   inspection_notes?: string;
 
   address?: string;
+  address_si?: string;
   registration_no?: string;
   issued_date?: string;
   expiry_date?: string;
 }
+
+const SINHALA_FONT = "font-['Iskoola_Pota','Noto_Serif_Sinhala',serif]";
 
 export default function PrintEngine() {
   const [certs, setCerts] = useState<EnvironmentalCertificate[]>([]);
@@ -101,6 +106,9 @@ export default function PrintEngine() {
         <div className="max-w-4xl mx-auto">
           {certs.map((cert) => {
            const validity = getValidityDates(cert);
+           const displayAddress = cert.address_si || cert.address;
+           const displayBusiness = cert.business_name_si || cert.business_name;
+           const displayOwner = cert.owner_name_si || cert.owner_name;
            return (
             /* A4 Size Canvas: 210mm x 297mm */
             <div 
@@ -122,24 +130,24 @@ export default function PrintEngine() {
               </div>
 
               {/* Blank 1a: District (before "දිස්ත්‍රික්කයේ") */}
-              <div className="absolute left-[30mm] top-[68mm] font-serif text-sm text-black">
-                Ratnapura
+              <div className={`absolute left-[30mm] top-[68mm] text-sm text-black ${SINHALA_FONT}`}>
+                රත්නපුර
               </div>
 
               {/* Blank 1b: Local Authority / Council (between "දිස්ත්‍රික්කයේ" and "ප්‍රාදේශීය සභා / නගර සභා") */}
-              <div className="absolute left-[90mm] top-[68mm] font-serif text-sm text-black">
-                Balangoda
+              <div className={`absolute left-[90mm] top-[68mm] text-sm text-black ${SINHALA_FONT}`}>
+                බළන්ගොඩ
               </div>
 
               {/* Blank 2: Address */}
-              <div className="absolute left-[82mm] top-[75mm] font-serif text-sm text-black">
-                {cert.address || "ADDRESS NOT SET"}
+              <div className={`absolute left-[82mm] top-[75mm] text-sm text-black ${SINHALA_FONT}`}>
+                {displayAddress}
               </div>
 
               {/* Blank 3: Business Name (Owner Name) */}
-              <div className="absolute left-[40mm] top-[81mm] font-serif text-sm font-bold text-black">
-                {cert.business_name || "BUSINESS NAME NOT SET"}
-                {cert.owner_name ? ` (${cert.owner_name})` : ""}
+              <div className={`absolute left-[40mm] top-[81mm] text-sm font-bold text-black ${SINHALA_FONT}`}>
+                {displayBusiness}
+                {displayOwner ? ` (${displayOwner})` : ""}
               </div>
 
               {/* Inspection Date / Approval Date (already aligned) */}
@@ -158,7 +166,7 @@ export default function PrintEngine() {
               </div>
 
               {/* Print-only Gazette Conditions (if not pre-printed on stationery) */}
-              <div className="absolute left-[18mm] top-[184mm] w-[175mm] font-serif text-[11px] leading-[1.35] text-black">
+              <div className={`absolute left-[18mm] top-[184mm] w-[175mm] text-[11px] leading-[1.35] text-black ${SINHALA_FONT}`}>
                 <div className="flex gap-2">
                   <span>01.</span>
                   <div>
