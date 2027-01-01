@@ -93,6 +93,7 @@ nextjs-portal,
     display: block !important;
     height: auto !important;
     min-height: 0 !important;
+    overflow: visible !important;
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
@@ -104,6 +105,7 @@ nextjs-portal,
     margin: 0 !important;
     border: none !important;
     box-shadow: none !important;
+    background: #ffffff !important;
   }
 
   .envcert-print-sheet:not(:last-child) {

@@ -294,7 +294,7 @@ function EnvironmentalPortalContent() {
           <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-[#800000]" />
           <p>
             <strong>Sinhala Print Reminder:</strong> Official certificates are printed in Sinhala. Use{" "}
-            <strong>Edit / Sinhala</strong> on any application to add or correct Sinhala business name, owner name, and address. English/mixed text is allowed and will not be blocked.
+            <strong>Edit</strong> on any application to add or correct Sinhala business name, owner name, and address. English/mixed text is allowed and will not be blocked.
           </p>
         </div>
       )}
@@ -562,6 +562,7 @@ function EnvironmentalPortalContent() {
           key={`${formState.mode}-${formState.cert?.id ?? "new"}`}
           mode={formState.mode}
           initial={formState.cert}
+          isAdmin={isAdmin}
           onClose={() => setFormState(null)}
           onSaved={(saved) => {
             setFormState(null);
