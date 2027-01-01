@@ -44,8 +44,14 @@ function LoginForm() {
       }
     } catch (err) {
       if (axios.isAxiosError<ApiResponse>(err)) {
-        const msg = err.response?.data?.error;
-        setErrorMsg(msg || "Invalid username or password.");
+        if (!err.response) {
+          setErrorMsg(
+            "Unable to reach the server (network or CORS blocked). Please check your connection or retry."
+          );
+        } else {
+          const msg = err.response.data?.error;
+          setErrorMsg(msg || "Invalid username or password.");
+        }
       } else {
         setErrorMsg("Unable to sign in. Please try again.");
       }

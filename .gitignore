@@ -29,6 +29,12 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
+# Local backups and encrypted archives
+/uspb_backend/data/
+*.uspb.enc
+*.uspb.enc.meta.json
+*.dump
+
 # OS and IDE files
 .DS_Store
 Thumbs.db

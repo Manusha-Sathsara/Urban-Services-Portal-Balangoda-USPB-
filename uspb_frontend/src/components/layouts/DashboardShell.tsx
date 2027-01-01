@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import Header from "@/components/layouts/Header";
 import Sidebar from "@/components/layouts/Sidebar";
+import AdminHealthBanner from "@/components/layouts/AdminHealthBanner";
 import { useAuth } from "@/lib/auth";
 import { UserRole } from "@/types";
 
@@ -59,14 +60,17 @@ export default function DashboardShell({
       <Header />
       <div className="flex flex-1">
         <Sidebar />
-        <main className="flex-1 overflow-y-auto p-6 md:p-8">
-          {!permitted && (
-            <div className="flex min-h-[50vh] items-center justify-center text-sm font-medium text-[#5a0000]">
-              Verifying session...
-            </div>
-          )}
-          <div className={permitted ? "block" : "hidden"}>{children}</div>
-        </main>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {permitted && <AdminHealthBanner />}
+          <main className="flex-1 overflow-y-auto p-6 md:p-8">
+            {!permitted && (
+              <div className="flex min-h-[50vh] items-center justify-center text-sm font-medium text-[#5a0000]">
+                Verifying session...
+              </div>
+            )}
+            {permitted ? children : null}
+          </main>
+        </div>
       </div>
     </div>
   );

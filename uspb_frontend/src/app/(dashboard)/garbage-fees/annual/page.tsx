@@ -22,24 +22,25 @@
  */
 
 import { useState, useMemo, useEffect } from "react";
+import {
+  CheckCircle2,
+  Clock,
+  Coins,
+  Eye,
+  FileText,
+  FolderOpen,
+  Search,
+  Store,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import { BusinessStatusBadge } from "@/components/shared/BusinessStatusBadge";
 import { CollectionSummary } from "@/components/shared/CollectionSummary";
+import { AnnualPaymentReportModal } from "@/components/garbage-fees/AnnualPaymentReportModal";
 
-import {
-  MOCK_BUSINESSES,
-  BUSINESS_TYPES,
-  type Business,
-} from "../business/mockData";
-
-import {
-  INITIAL_PAYMENT_RECORDS,
-  AVAILABLE_PAYMENT_YEARS,
-  DEFAULT_PAYMENT_YEAR,
-  getEstablishedFee,
-  type PaymentRecord,
-} from "../payment/mockData";
+import { BUSINESS_TYPES } from "../business/mockData";
+import { fetchAnnualRecords } from "@/services/garbageFeeService";
+import { getColomboYear, sanitizeTelHref } from "@/lib/garbageFeeUtils";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -49,7 +50,11 @@ export interface AnnualRecordItem {
   registrationNumber: string;
   businessName: string;
   ownerName: string;
+  ownerIdNumber?: string;
+  address: string;
+  contactNumber: string;
   businessType: string;
+  categorySinhalaName?: string;
   feeYear: number;
   amount: number;
   paymentStatus: "paid" | "unpaid";
@@ -85,65 +90,6 @@ function formatDate(iso?: string): string {
   });
 }
 
-/**
- * Builds annual records for all eligible businesses in the given year.
- * Matches with existing payment records or generates an unpaid fee obligation.
- */
-function buildAnnualRecords(
-  businesses: Business[],
-  payments: PaymentRecord[],
-  selectedYear: number
-): AnnualRecordItem[] {
-  // A business is eligible for selectedYear if registered on or before that year,
-  // or if there is an explicit payment record for that year.
-  const eligibleBusinesses = businesses.filter((b) => {
-    const regYear = new Date(b.createdAt).getFullYear();
-    const hasRecordInYear = payments.some(
-      (p) => p.businessId === b.id && p.feeYear === selectedYear
-    );
-    return regYear <= selectedYear || hasRecordInYear;
-  });
-
-  return eligibleBusinesses.map((b) => {
-    const payment = payments.find(
-      (p) => p.businessId === b.id && p.feeYear === selectedYear
-    );
-
-    if (payment) {
-      return {
-        businessId: b.id,
-        registrationNumber: b.registrationNumber,
-        businessName: b.businessName,
-        ownerName: b.ownerName,
-        businessType: b.businessType,
-        feeYear: selectedYear,
-        amount: payment.amount,
-        paymentStatus: payment.status,
-        paymentDate: payment.paymentDate,
-        businessStatus: b.status,
-        receiptNumber: payment.receiptNumber,
-        notes: payment.notes,
-      };
-    }
-
-    // Default to unpaid obligation with the council established fee
-    return {
-      businessId: b.id,
-      registrationNumber: b.registrationNumber,
-      businessName: b.businessName,
-      ownerName: b.ownerName,
-      businessType: b.businessType,
-      feeYear: selectedYear,
-      amount: getEstablishedFee(b.id),
-      paymentStatus: "unpaid",
-      paymentDate: undefined,
-      businessStatus: b.status,
-      receiptNumber: undefined,
-      notes: undefined,
-    };
-  });
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // File-Level Component: Empty State
 // ─────────────────────────────────────────────────────────────────────────────
@@ -156,8 +102,12 @@ function EmptyState({
 }) {
   return (
     <div className="py-16 text-center">
-      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] text-3xl grid place-items-center mx-auto mb-4">
-        {filtered ? "🔍" : "📁"}
+      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-4">
+        {filtered ? (
+          <Search className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <FolderOpen className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000] mb-1">
         {filtered ? "No records match your filters" : "No annual records found"}
@@ -314,8 +264,34 @@ function ViewAnnualRecordModal({
           </div>
 
           <div className="grid grid-cols-[160px_1fr] gap-2 text-sm">
+            <span className="text-[#8a5a58] font-medium shrink-0">Owner ID (NIC)</span>
+            <span className="font-mono text-[#5a0000]">{record.ownerIdNumber || "—"}</span>
+          </div>
+
+          <div className="grid grid-cols-[160px_1fr] gap-2 text-sm">
+            <span className="text-[#8a5a58] font-medium shrink-0">Business Address</span>
+            <span>{record.address || "—"}</span>
+          </div>
+
+          <div className="grid grid-cols-[160px_1fr] gap-2 text-sm">
+            <span className="text-[#8a5a58] font-medium shrink-0">Contact Number</span>
+            <span className="font-mono">
+              {record.contactNumber ? (
+                <a href={sanitizeTelHref(record.contactNumber)} className="text-[#5a0000] hover:underline">
+                  {record.contactNumber}
+                </a>
+              ) : (
+                "—"
+              )}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-[160px_1fr] gap-2 text-sm">
             <span className="text-[#8a5a58] font-medium shrink-0">Business Type</span>
-            <span>{record.businessType}</span>
+            <span>
+              {record.businessType}
+              {record.categorySinhalaName && ` (${record.categorySinhalaName})`}
+            </span>
           </div>
 
           <div className="grid grid-cols-[160px_1fr] gap-2 text-sm items-center">
@@ -381,18 +357,49 @@ function ViewAnnualRecordModal({
 // ─────────────────────────────────────────────────────────────────────────────
 export default function AnnualPaymentRecordsPage() {
   // ── State ─────────────────────────────────────────────────────────────────
-  const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_PAYMENT_YEAR);
+  const [selectedYear, setSelectedYear] = useState<number>(getColomboYear());
+  const [availableYears, setAvailableYears] = useState<number[]>([getColomboYear()]);
   const [search, setSearch] = useState("");
   const [paymentStatusFilter, setPaymentStatusFilter] = useState<"all" | "paid" | "unpaid">("all");
   const [businessTypeFilter, setBusinessTypeFilter] = useState<string>("all");
   const [businessStatusFilter, setBusinessStatusFilter] = useState<"all" | "active" | "inactive">("all");
   const [page, setPage] = useState(1);
   const [selectedRecord, setSelectedRecord] = useState<AnnualRecordItem | null>(null);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
+  const [apiRecords, setApiRecords] = useState<AnnualRecordItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // ── Build all eligible annual records for selected year ───────────────────
-  const annualRecords = useMemo(() => {
-    return buildAnnualRecords(MOCK_BUSINESSES, INITIAL_PAYMENT_RECORDS, selectedYear);
+  // Sync strictly with live backend API (clear stale year data first)
+  useEffect(() => {
+    let active = true;
+    const tid = window.setTimeout(() => {
+      setLoading(true);
+      setErrorMsg(null);
+      setApiRecords([]);
+      fetchAnnualRecords(selectedYear, { limit: 2000 })
+        .then((res) => {
+          if (!active) return;
+          setApiRecords((res.records ?? []) as AnnualRecordItem[]);
+          setAvailableYears(res.availableYears?.length ? res.availableYears : [selectedYear]);
+        })
+        .catch((err) => {
+          if (!active) return;
+          setApiRecords([]);
+          setErrorMsg(err instanceof Error ? err.message : "Failed to load annual records.");
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 0);
+    return () => {
+      active = false;
+      window.clearTimeout(tid);
+    };
   }, [selectedYear]);
+
+  const AVAILABLE_PAYMENT_YEARS = availableYears;
+  const annualRecords = apiRecords;
 
   // ── Summary statistics for the selected year ──────────────────────────────
   const stats = useMemo(() => {
@@ -418,7 +425,9 @@ export default function AnnualPaymentRecordsPage() {
         !q ||
         r.businessName.toLowerCase().includes(q) ||
         r.ownerName.toLowerCase().includes(q) ||
-        r.registrationNumber.toLowerCase().includes(q);
+        r.registrationNumber.toLowerCase().includes(q) ||
+        (r.ownerIdNumber && r.ownerIdNumber.toLowerCase().includes(q)) ||
+        (r.receiptNumber && r.receiptNumber.toLowerCase().includes(q));
 
       const matchesPaymentStatus =
         paymentStatusFilter === "all" || r.paymentStatus === paymentStatusFilter;
@@ -504,27 +513,41 @@ export default function AnnualPaymentRecordsPage() {
           </p>
         </div>
 
-        {/* Year Selector Dropdown */}
-        <div className="flex items-center gap-2.5 bg-white px-3.5 py-1.5 rounded-lg border border-[#dcc6c4] shadow-xs">
-          <label
-            htmlFor="annual-year-select"
-            className="text-[11px] font-bold uppercase tracking-wider text-[#8a5a58] whitespace-nowrap"
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Year Selector Dropdown */}
+          <div className="flex items-center gap-2.5 bg-white px-3.5 py-1.5 rounded-lg border border-[#dcc6c4] shadow-xs">
+            <label
+              htmlFor="annual-year-select"
+              className="text-[11px] font-bold uppercase tracking-wider text-[#8a5a58] whitespace-nowrap"
+            >
+              Select Year
+            </label>
+            <select
+              id="annual-year-select"
+              value={selectedYear}
+              onChange={(e) => handleYearChange(Number(e.target.value))}
+              className="bg-transparent text-sm font-bold text-[#5a0000] focus:outline-none cursor-pointer pr-1"
+              aria-label="Select annual records year"
+            >
+              {AVAILABLE_PAYMENT_YEARS.map((y) => (
+                <option key={y} value={y}>
+                  FY {y}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Export PDF Report Button */}
+          <button
+            type="button"
+            id="export-annual-report-pdf-btn"
+            onClick={() => setIsReportModalOpen(true)}
+            className="btn-hover-fx inline-flex items-center gap-1.5 rounded-lg bg-[#800000] px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors cursor-pointer"
+            aria-label="Export Annual Payment Report as PDF"
           >
-            Select Year
-          </label>
-          <select
-            id="annual-year-select"
-            value={selectedYear}
-            onChange={(e) => handleYearChange(Number(e.target.value))}
-            className="bg-transparent text-sm font-bold text-[#5a0000] focus:outline-none cursor-pointer pr-1"
-            aria-label="Select annual records year"
-          >
-            {AVAILABLE_PAYMENT_YEARS.map((y) => (
-              <option key={y} value={y}>
-                FY {y}
-              </option>
-            ))}
-          </select>
+            <FileText className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+            <span>Export PDF Report</span>
+          </button>
         </div>
       </div>
 
@@ -537,28 +560,28 @@ export default function AnnualPaymentRecordsPage() {
             label="Total Businesses"
             value={stats.totalBusinesses}
             description="Businesses for the selected year"
-            icon="🏪"
+            icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
             variant="default"
           />
           <StatCard
             label="Paid Businesses"
             value={stats.paidBusinesses}
             description="Completed annual payments"
-            icon="✅"
+            icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
             variant="success"
           />
           <StatCard
             label="Unpaid Businesses"
             value={stats.unpaidBusinesses}
             description="Outstanding annual payments"
-            icon="⏳"
+            icon={<Clock className="h-5 w-5" strokeWidth={1.75} />}
             variant="warning"
           />
           <StatCard
             label="Total Fee Collected"
             value={formatLKR(stats.totalCollected)}
             description="Annual collection total"
-            icon="💰"
+            icon={<Coins className="h-5 w-5" strokeWidth={1.75} />}
             variant="revenue"
           />
         </div>
@@ -592,12 +615,11 @@ export default function AnnualPaymentRecordsPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="annual-records-search"
                 type="search"
@@ -745,32 +767,32 @@ export default function AnnualPaymentRecordsPage() {
             >
               <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Registration No.
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Reg. No.
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Owner Name
-                  </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Type
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Annual Fee (LKR)
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap text-right">
+                    Fee (LKR)
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Status
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Payment
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Date
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Paid On
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Business Status
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Details
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-3.5 py-3 whitespace-nowrap text-right shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
+                    Action
                   </th>
                 </tr>
               </thead>
@@ -778,63 +800,44 @@ export default function AnnualPaymentRecordsPage() {
                 {paginatedRecords.map((record) => (
                   <tr
                     key={record.businessId}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
-                    {/* 1. Registration Number */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3">
                       <span className="font-mono text-[11px] text-[#8a5a58] whitespace-nowrap">
                         {record.registrationNumber}
                       </span>
                     </td>
-
-                    {/* 2. Business Name */}
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[13px] text-[#5a0000] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[180px]">
+                      <span className="font-semibold text-[13px] text-[#5a0000] leading-snug whitespace-normal block">
                         {record.businessName}
                       </span>
                     </td>
-
-                    {/* 3. Owner Name */}
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">
-                      {record.ownerName}
-                    </td>
-
-                    {/* 4. Business Type */}
-                    <td className="px-5 py-3">
-                      <span className="text-[12px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[185px]">
+                      <span className="text-[12px] text-[#5a0000] font-medium leading-snug whitespace-normal block">
                         {record.businessType}
                       </span>
                     </td>
-
-                    {/* 5. Annual Fee Amount (LKR) */}
-                    <td className="px-5 py-3 text-right font-medium text-[13px] whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-right font-medium text-[12.5px] tabular-nums whitespace-nowrap">
                       {formatLKR(record.amount)}
                     </td>
-
-                    {/* 6. Payment Status Badge */}
-                    <td className="px-5 py-3 whitespace-nowrap">
+                    <td className="px-3.5 py-3 whitespace-nowrap">
                       <PaymentStatusBadge status={record.paymentStatus} />
                     </td>
-
-                    {/* 7. Payment Date */}
-                    <td className="px-5 py-3 text-[13px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-[12.5px] text-[#8a5a58] whitespace-nowrap">
                       {formatDate(record.paymentDate)}
                     </td>
-
-                    {/* 8. Business Status Badge */}
-                    <td className="px-5 py-3 whitespace-nowrap">
+                    <td className="px-3.5 py-3 whitespace-nowrap">
                       <BusinessStatusBadge status={record.businessStatus} />
                     </td>
-
-                    {/* Details Action Button */}
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
                       <button
                         type="button"
                         onClick={() => setSelectedRecord(record)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#5a0000] bg-white border border-[#dcc6c4] rounded hover:bg-[#f0e0df] transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] bg-white border border-[#dcc6c4] rounded-md hover:bg-[#f0e0df] transition-colors cursor-pointer"
                         aria-label={`View record details for ${record.businessName}`}
                       >
-                        <span aria-hidden="true">👁️</span> View
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>View</span>
                       </button>
                     </td>
                   </tr>
@@ -855,11 +858,11 @@ export default function AnnualPaymentRecordsPage() {
         {/* Footer Note */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying municipal annual assessment records for FY {selectedYear}. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/annual-records?year={selectedYear}
-            </code>{" "}
-            when the backend integration is available.
+            {loading
+              ? `Loading FY ${selectedYear} annual records...`
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : `Showing live FY ${selectedYear} records from /api/v1/garbage-fees/annual.`}
           </p>
         </div>
       </section>
@@ -871,6 +874,18 @@ export default function AnnualPaymentRecordsPage() {
         <ViewAnnualRecordModal
           record={selectedRecord}
           onClose={() => setSelectedRecord(null)}
+        />
+      )}
+
+      {/* ──────────────────────────────────────────────────────────────────── */}
+      {/* G. Annual Payment Report Modal (PDF Export)                          */}
+      {/* ──────────────────────────────────────────────────────────────────── */}
+      {isReportModalOpen && (
+        <AnnualPaymentReportModal
+          isOpen={isReportModalOpen}
+          onClose={() => setIsReportModalOpen(false)}
+          year={selectedYear}
+          records={annualRecords}
         />
       )}
     </div>

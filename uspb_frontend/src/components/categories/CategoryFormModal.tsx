@@ -40,20 +40,23 @@ export function CategoryFormModal({
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (categoryToEdit) {
-      setName(categoryToEdit.name);
-      setDescription(categoryToEdit.description || "");
-      setMeasurementUnit(categoryToEdit.measurement_unit);
-      setPointsPerUnit(categoryToEdit.current_points_per_unit.toString());
-      setStatus(categoryToEdit.status);
-    } else {
-      setName("");
-      setDescription("");
-      setMeasurementUnit("kg");
-      setPointsPerUnit("10");
-      setStatus("active");
-    }
-    setFormErrors({});
+    const id = window.setTimeout(() => {
+      if (categoryToEdit) {
+        setName(categoryToEdit.name);
+        setDescription(categoryToEdit.description || "");
+        setMeasurementUnit(categoryToEdit.measurement_unit);
+        setPointsPerUnit(categoryToEdit.current_points_per_unit.toString());
+        setStatus(categoryToEdit.status);
+      } else {
+        setName("");
+        setDescription("");
+        setMeasurementUnit("kg");
+        setPointsPerUnit("10");
+        setStatus("active");
+      }
+      setFormErrors({});
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [categoryToEdit, isOpen]);
 
   if (!isOpen) return null;

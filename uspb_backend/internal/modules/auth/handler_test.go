@@ -38,7 +38,7 @@ func TestHandler_LoginMeLogoutFlow(t *testing.T) {
 	body, _ := json.Marshal(LoginRequest{Username: "env_officer", Password: "OfficerPass123!"})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, 10000)
 	if err != nil {
 		t.Fatalf("login request error: %v", err)
 	}

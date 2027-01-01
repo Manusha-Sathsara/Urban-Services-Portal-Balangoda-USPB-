@@ -89,7 +89,10 @@ export default function SchoolsPage() {
   }, [search, statusFilter, currentPage]);
 
   useEffect(() => {
-    fetchSchools();
+    const id = window.setTimeout(() => {
+      void fetchSchools();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [fetchSchools]);
 
   // Fetch global municipal statistics (independent of active table filters)
@@ -103,7 +106,10 @@ export default function SchoolsPage() {
   }, []);
 
   useEffect(() => {
-    fetchStats();
+    const id = window.setTimeout(() => {
+      void fetchStats();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [fetchStats]);
 
   // Reset filters and search

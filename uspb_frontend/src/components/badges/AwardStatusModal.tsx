@@ -35,11 +35,14 @@ export function AwardStatusModal({
 
   useEffect(() => {
     if (award) {
-      // Toggle to the opposite status by default for convenience
-      setTargetStatus(award.status === "awarded" ? "revoked" : "awarded");
-      setReason("");
-      setNotes(award.notes || "");
-      setValidationError(null);
+      const id = window.setTimeout(() => {
+        // Toggle to the opposite status by default for convenience
+        setTargetStatus(award.status === "awarded" ? "revoked" : "awarded");
+        setReason("");
+        setNotes(award.notes || "");
+        setValidationError(null);
+      }, 0);
+      return () => window.clearTimeout(id);
     }
   }, [award]);
 

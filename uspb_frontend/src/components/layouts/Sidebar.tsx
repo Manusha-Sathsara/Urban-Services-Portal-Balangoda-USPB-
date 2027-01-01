@@ -6,6 +6,7 @@ import { usePathname, useSearchParams } from "next/navigation";
 import {
   Award,
   Banknote,
+  DatabaseBackup,
   FileSpreadsheet,
   FolderKanban,
   History,
@@ -50,6 +51,8 @@ function NavIcon({ name }: { name?: string }) {
       return <Banknote className={cls} strokeWidth={stroke} />;
     case "History":
       return <History className={cls} strokeWidth={stroke} />;
+    case "DatabaseBackup":
+      return <DatabaseBackup className={cls} strokeWidth={stroke} />;
     default:
       return <LayoutDashboard className={cls} strokeWidth={stroke} />;
   }

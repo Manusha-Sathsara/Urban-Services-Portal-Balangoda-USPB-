@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+!.env.example
+data/
+exports/
+*.enc
+*.dump
+*.tar.gz
+*.log
+server.js
+README.md
+tmp/
+bin/
