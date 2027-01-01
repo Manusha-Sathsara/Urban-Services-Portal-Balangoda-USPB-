@@ -6,12 +6,16 @@ import { usePathname, useSearchParams } from "next/navigation";
 import {
   Award,
   Banknote,
+  ClipboardCheck,
   DatabaseBackup,
   FileSpreadsheet,
+  FileText,
   FolderKanban,
   History,
   LayoutDashboard,
+  Printer,
   Recycle,
+  RefreshCw,
   School,
   Settings,
   ShieldCheck,
@@ -53,6 +57,14 @@ function NavIcon({ name }: { name?: string }) {
       return <History className={cls} strokeWidth={stroke} />;
     case "DatabaseBackup":
       return <DatabaseBackup className={cls} strokeWidth={stroke} />;
+    case "FileText":
+      return <FileText className={cls} strokeWidth={stroke} />;
+    case "ClipboardCheck":
+      return <ClipboardCheck className={cls} strokeWidth={stroke} />;
+    case "RefreshCw":
+      return <RefreshCw className={cls} strokeWidth={stroke} />;
+    case "Printer":
+      return <Printer className={cls} strokeWidth={stroke} />;
     default:
       return <LayoutDashboard className={cls} strokeWidth={stroke} />;
   }
@@ -63,6 +75,11 @@ function isItemActive(pathname: string, searchTab: string | null, href: string):
     const [path, query] = href.split("?");
     const targetTab = new URLSearchParams(query).get("tab");
     if (pathname === path) {
+      if (path === "/environmental") {
+        const validEnvTabs = ["overview", "applications", "inspections", "renewals"];
+        const current = searchTab && validEnvTabs.includes(searchTab) ? searchTab : "overview";
+        return current === targetTab;
+      }
       return (searchTab || "collect") === targetTab;
     }
     return false;
@@ -96,7 +113,7 @@ function SidebarNavContent() {
 
   return (
     <>
-      <div className="md:hidden sticky top-16 z-20 flex items-center justify-between border-b border-[#f0e6e5] bg-white px-4 py-2">
+      <div className="md:hidden sticky top-16 z-20 flex items-center justify-between border-b border-[#f0e6e5] bg-white px-4 py-2 print:hidden">
         <span className="text-xs font-semibold text-[#8a5a58]">
           {config.navSectionLabel}
         </span>
@@ -112,7 +129,7 @@ function SidebarNavContent() {
       </div>
 
       <aside
-        className={`w-64 shrink-0 border-r border-[#f0e6e5] bg-white p-4 flex-col justify-between md:sticky md:top-16 md:h-[calc(100vh-4rem)] md:overflow-y-auto ${
+        className={`w-64 shrink-0 border-r border-[#f0e6e5] bg-white p-4 flex-col justify-between md:sticky md:top-16 md:h-[calc(100vh-4rem)] md:overflow-y-auto print:hidden ${
           isMobileOpen ? "flex" : "hidden md:flex"
         }`}
       >
@@ -202,7 +219,7 @@ function SidebarNavContent() {
 
 export function Sidebar() {
   return (
-    <Suspense fallback={<aside className="hidden md:block w-64 shrink-0 border-r border-[#f0e6e5] bg-white p-4" />}>
+    <Suspense fallback={<aside className="hidden md:block w-64 shrink-0 border-r border-[#f0e6e5] bg-white p-4 print:hidden" />}>
       <SidebarNavContent />
     </Suspense>
   );

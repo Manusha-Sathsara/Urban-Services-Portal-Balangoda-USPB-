@@ -206,16 +206,133 @@ export interface AnnualRecordsResponse {
   limit?: number;
 }
 
+export type EnvCertStatus =
+  | "PENDING"
+  | "UNDER_INSPECTION"
+  | "APPROVED"
+  | "REJECTED"
+  | "EXPIRED";
+
 export interface EnvironmentalCert {
-  id: string;
-  business_name: string;
+  id: number;
   registration_no: string;
-  applicant_name: string;
-  category: string;
-  status: "submitted" | "inspected" | "approved" | "rejected";
-  expiry_date?: string;
+  business_name: string;
+  business_name_si?: string | null;
+  owner_name: string;
+  owner_name_si?: string | null;
+  owner_nic: string;
+  contact_phone: string;
+  contact_email?: string | null;
+  address: string;
+  address_si?: string | null;
+  ward_no?: string | null;
+  business_category: string;
+  business_category_si?: string | null;
+  special_conditions_si?: string | null;
+  status: EnvCertStatus;
+  validity_years: number;
+  issued_date?: string | null;
+  expiry_date?: string | null;
+  inspection_notes?: string | null;
+  inspection_date?: string | null;
+  inspected_by?: number | null;
+  rejection_reason?: string | null;
+  renewal_count: number;
+  is_renewal_due: boolean;
+  is_expired?: boolean;
+  created_by?: number | null;
+  updated_by?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface EnvCertRenewal {
+  id: number;
+  cert_id: number;
+  certificate_no: string;
+  previous_issued_date?: string | null;
+  previous_expiry_date?: string | null;
+  new_issued_date: string;
+  new_expiry_date: string;
+  validity_years: number;
+  notes?: string | null;
+  renewed_by?: number | null;
+  created_at: string;
+}
+
+export interface EnvCertStats {
+  total_applications: number;
+  pending_count: number;
+  inspecting_count: number;
+  approved_active: number;
+  expiring_soon_count: number;
+  expired_count: number;
+  rejected_count: number;
+}
+
+export interface EnvCertListResponse {
+  records: EnvironmentalCert[];
+  total: number;
+  page: number;
+  limit: number;
+  stats?: EnvCertStats;
+}
+
+export interface EnvCertRenewalListResponse {
+  records: EnvCertRenewal[];
+  total: number;
+  page: number;
+  limit: number;
+}
+
+export interface ExpiryCheckResult {
+  expired_count: number;
+  checked_date: string;
+}
+
+export interface CreateEnvCertInput {
+  business_name: string;
+  business_name_si?: string;
+  owner_name: string;
+  owner_name_si?: string;
+  owner_nic: string;
+  contact_phone: string;
+  contact_email?: string;
+  address: string;
+  address_si?: string;
+  ward_no?: string;
+  business_category: string;
+  business_category_si?: string;
+  special_conditions_si?: string;
+  validity_years?: number;
+}
+
+export interface UpdateEnvCertInput {
+  business_name?: string;
+  business_name_si?: string;
+  owner_name?: string;
+  owner_name_si?: string;
+  owner_nic?: string;
+  contact_phone?: string;
+  contact_email?: string;
+  address?: string;
+  address_si?: string;
+  ward_no?: string;
+  business_category?: string;
+  business_category_si?: string;
+  special_conditions_si?: string;
+}
+
+export interface UpdateEnvCertStatusInput {
+  status: EnvCertStatus;
+  inspection_notes?: string;
+  rejection_reason?: string;
+  validity_years?: number;
+}
+
+export interface RenewEnvCertInput {
+  validity_years: number;
+  notes?: string;
 }
 
 export interface SchoolReward {
