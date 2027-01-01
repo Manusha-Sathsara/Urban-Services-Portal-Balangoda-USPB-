@@ -107,7 +107,7 @@ jobs:
           test -s /tmp/ci_backup.dump
           cd uspb_backend
           TEST_DATABASE_URL="postgres://uspb_app:ci_app_pass@127.0.0.1:5432/uspb_auth_db?sslmode=disable" \
-            go test -race -v -run TestPostgresRLS_Integration ./internal/modules/garbagefee/...
+            go test -race -v -run TestPostgresRLS_Integration ./internal/modules/garbagefee/... ./internal/modules/envcert/...
 
   frontend:
     name: Frontend (Next.js)

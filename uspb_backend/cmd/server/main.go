@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -236,10 +237,35 @@ func main() {
 
 		// Environmental Certificates
 		api.Use("/environmental-certs", jwtMW, csrfMW, middleware.RequireRoles(auth.RoleEnvOfficer, auth.RoleAdmin))
-		envRepo := envcert.NewRepository(db)
+		envKeyGenerator := func(c *fiber.Ctx) string {
+			if uid, ok := c.Locals("user_id").(int); ok && uid > 0 {
+				return "uid:" + strconv.Itoa(uid)
+			}
+			return c.IP()
+		}
+		envStrictLimiter := limiter.New(limiter.Config{
+			Max:          10,
+			Expiration:   time.Minute,
+			KeyGenerator: envKeyGenerator,
+			LimitReached: func(c *fiber.Ctx) error {
+				return utils.ErrorResponse(c, fiber.StatusTooManyRequests, "Too many certificate actions. Please wait a minute and try again.")
+			},
+		})
+		envWriteLimiter := limiter.New(limiter.Config{
+			Max:          60,
+			Expiration:   time.Minute,
+			KeyGenerator: envKeyGenerator,
+			LimitReached: func(c *fiber.Ctx) error {
+				return utils.ErrorResponse(c, fiber.StatusTooManyRequests, "Too many certificate updates. Please wait a minute and try again.")
+			},
+		})
+		envRepo, err := envcert.NewRepositoryWithEnv(db, cfg.Env)
+		if err != nil {
+			log.Fatalf("Environmental Certificate repository initialization failed: %v", err)
+		}
 		envService := envcert.NewService(envRepo)
 		envHandler := envcert.NewHandler(envService)
-		envHandler.RegisterRoutes(api)
+		envHandler.RegisterRoutes(api, envStrictLimiter, envWriteLimiter)
 
 		// School Waste Rewards (Manusha + Praneepa)
 		srRoleMW := middleware.RequireRoles(auth.RoleTeacher, auth.RoleGarbageSupervisor, auth.RoleAdmin)
