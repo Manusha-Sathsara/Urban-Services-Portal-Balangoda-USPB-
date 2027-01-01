@@ -71,6 +71,9 @@ func main() {
 	if len(cfg.BackupEncryptionKey) == 0 && cfg.Env != "production" {
 		log.Println("[WARN] BACKUP_ENCRYPTION_KEY is not set; backup encryption is disabled in development (required in production)")
 	}
+	if cfg.BackupRestoreDBUser != "" && cfg.BackupRestoreDBUser != cfg.DBUser {
+		log.Printf("[WARN] BACKUP_RESTORE_DB_USER (%s) differs from DB_USER (%s); verify uspb_app and uspb_backup table grants after any restore", cfg.BackupRestoreDBUser, cfg.DBUser)
+	}
 
 	if *runBackupFlag {
 		db, err := database.ConnectPostgres()
@@ -120,7 +123,7 @@ func main() {
 	app.Use(cors.New(cors.Config{
 		AllowOrigins:     strings.Join(cfg.AllowedOrigins, ","),
 		AllowCredentials: true,
-		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-CSRF-Token, X-Requested-With, Cache-Control, Pragma",
+		AllowHeaders:     "Origin, Content-Type, Accept, Authorization, X-CSRF-Token, X-Requested-With, Cache-Control, Pragma, Idempotency-Key",
 		AllowMethods:     "GET, POST, PUT, PATCH, DELETE, OPTIONS",
 	}))
 
@@ -131,8 +134,17 @@ func main() {
 	var backupSvc *backups.Service
 	db, err := database.ConnectPostgres()
 	if err != nil {
+		if cfg.Env == "production" {
+			log.Fatalf("[FATAL] PostgreSQL connection failed in production: %v", err)
+		}
 		log.Printf("[WARN] PostgreSQL connection warning: %v.", err)
 	} else {
+		if cfg.Env == "production" {
+			if pingErr := db.Ping(); pingErr != nil {
+				_ = db.Close()
+				log.Fatalf("[FATAL] PostgreSQL ping failed in production: %v", pingErr)
+			}
+		}
 		defer db.Close()
 
 		jobRunner = jobs.NewJobRunner(db)
@@ -220,7 +232,7 @@ func main() {
 		}
 		gfService := garbagefee.NewService(gfRepo)
 		gfHandler := garbagefee.NewHandler(gfService)
-		gfHandler.RegisterRoutes(api)
+		gfHandler.RegisterRoutes(api, adminMW)
 
 		// Environmental Certificates
 		api.Use("/environmental-certs", jwtMW, csrfMW, middleware.RequireRoles(auth.RoleEnvOfficer, auth.RoleAdmin))

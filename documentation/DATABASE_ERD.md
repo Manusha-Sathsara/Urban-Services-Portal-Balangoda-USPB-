@@ -214,4 +214,66 @@ erDiagram
         text filename PK
         timestamptz applied_at
     }
+
+    garbage_fee_categories {
+        int id PK
+        varchar english_name UK
+        varchar sinhala_name
+        numeric price
+        varchar formatted_price
+    }
+
+    garbage_fee_sequences {
+        varchar seq_type PK
+        int fee_year PK
+        int last_val
+    }
+
+    businesses {
+        varchar id PK
+        varchar registration_number UK
+        varchar business_name
+        varchar owner_name
+        varchar owner_id_number
+        varchar business_type
+        varchar category_sinhala_name
+        int category_id FK
+        numeric price
+        text fee_override_reason
+        varchar ward
+        text address
+        varchar contact_number
+        varchar status
+        int created_by FK
+        int updated_by FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    garbage_fee_payments {
+        varchar id PK
+        varchar business_id FK
+        varchar business_name
+        varchar registration_number
+        varchar business_type
+        int fee_year
+        numeric amount
+        varchar status
+        date payment_date
+        varchar receipt_number
+        text notes
+        text fee_override_reason
+        varchar idempotency_key
+        boolean is_reversed
+        timestamptz reversed_at
+        int reversed_by FK
+        text reversal_reason
+        int created_by FK
+        int updated_by FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    garbage_fee_categories ||--o{ businesses : "classifies"
+    businesses ||--o{ garbage_fee_payments : "billed (RESTRICT)"
 ```

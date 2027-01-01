@@ -48,10 +48,66 @@ jobs:
       - name: Build all packages
         run: go build ./...
 
+      - name: Check no new duplicate migration prefixes
+        run: |
+          dups="$(ls migrations/*.up.sql | xargs -n1 basename | awk -F_ '$1 >= "000012" {print $1}' | sort | uniq -d)"
+          if [ -n "$dups" ]; then
+            echo "Duplicate migration numeric prefixes found (>= 000012):"
+            echo "$dups"
+            exit 1
+          fi
+
       - name: Run govulncheck
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
+
+  postgres-migrations:
+    name: PostgreSQL Migrations & RLS Check
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_PASSWORD: ci_postgres_password
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          cache-dependency-path: uspb_backend/go.sum
+
+      - name: Install postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+
+      - name: Bootstrap DB, apply all migrations, test RLS & pg_dump
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: "5432"
+        run: |
+          set -euo pipefail
+          sed "s/CHANGE_ME_STRONG_PASSWORD/ci_app_pass/g; s/CHANGE_ME_STRONG_BACKUP_PASSWORD/ci_backup_pass/g" \
+            uspb_backend/migrations/bootstrap_db.sql > /tmp/bootstrap_ci.sql
+          PGPASSWORD=ci_postgres_password psql -U postgres -d postgres -v ON_ERROR_STOP=1 -f /tmp/bootstrap_ci.sql
+          for f in $(LC_ALL=C ls uspb_backend/migrations/*.up.sql | LC_ALL=C sort); do
+            echo "Applying $f"
+            PGPASSWORD=ci_app_pass psql -U uspb_app -d uspb_auth_db -v ON_ERROR_STOP=1 -f "$f"
+          done
+          PGPASSWORD=ci_backup_pass pg_dump -U uspb_backup -d uspb_auth_db -Fc --no-owner --no-acl -f /tmp/ci_backup.dump
+          test -s /tmp/ci_backup.dump
+          cd uspb_backend
+          TEST_DATABASE_URL="postgres://uspb_app:ci_app_pass@127.0.0.1:5432/uspb_auth_db?sslmode=disable" \
+            go test -race -v -run TestPostgresRLS_Integration ./internal/modules/garbagefee/...
 
   frontend:
     name: Frontend (Next.js)

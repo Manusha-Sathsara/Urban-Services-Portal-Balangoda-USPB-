@@ -125,10 +125,14 @@ export interface PaymentRecord {
   businessType: string;
   feeYear: number;
   amount: number;
-  status: "paid" | "unpaid";
+  status: "paid" | "unpaid" | "reversed";
   paymentDate?: string;
   receiptNumber?: string;
   notes?: string;
+  feeOverrideReason?: string;
+  isReversed?: boolean;
+  reversedAt?: string;
+  reversalReason?: string;
   createdAt?: string;
   updatedAt: string;
 }
@@ -144,6 +148,8 @@ export interface DashboardStats {
 
 export interface BusinessFeeRecord {
   id: string;
+  businessId?: string;
+  registrationNumber?: string;
   businessName: string;
   ownerName?: string;
   ownerIdNumber?: string;
@@ -155,8 +161,9 @@ export interface BusinessFeeRecord {
   ward: string;
   feeYear: number;
   feeAmount: number;
-  status: "paid" | "unpaid" | "overdue";
+  status: "paid" | "unpaid" | "overdue" | "reversed";
   paymentDate?: string;
+  receiptNumber?: string;
 }
 
 export interface AnnualRecordItem {
@@ -171,7 +178,7 @@ export interface AnnualRecordItem {
   categorySinhalaName?: string;
   feeYear: number;
   amount: number;
-  paymentStatus: "paid" | "unpaid";
+  paymentStatus: "paid" | "unpaid" | "overdue" | "reversed";
   paymentDate?: string;
   businessStatus: "active" | "inactive";
   receiptNumber?: string;
@@ -183,6 +190,9 @@ export interface DashboardResponse {
   availableYears: number[];
   stats: DashboardStats;
   records: BusinessFeeRecord[];
+  total?: number;
+  page?: number;
+  limit?: number;
   businessTypes: string[];
 }
 
@@ -192,6 +202,8 @@ export interface AnnualRecordsResponse {
   stats: DashboardStats;
   records: AnnualRecordItem[];
   total: number;
+  page?: number;
+  limit?: number;
 }
 
 export interface EnvironmentalCert {

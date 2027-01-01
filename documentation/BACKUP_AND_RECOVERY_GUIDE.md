@@ -8,7 +8,7 @@ This guide explains how Balangoda Urban Council's **Backups & Health** system wo
 
 Every backup captures a complete snapshot of the PostgreSQL database (`uspb_auth_db`):
 - Staff accounts, roles, sessions, and audit logs (`users`, `auth_sessions`, `audit_logs`)
-- Garbage Fee businesses, categories, and payment receipts (`businesses`, `garbage_fee_payments`)
+- Garbage Fee businesses, gazetted categories, sequences, and payment receipts (`businesses`, `garbage_fee_categories`, `garbage_fee_sequences`, `garbage_fee_payments`) — protected by `FORCE ROW LEVEL SECURITY` (`ADMIN` / `FEE_OFFICER`)
 - Environmental certificates (once active) and all School Waste Rewards tables (schools, classes, students, waste collections, cash payouts, points ledger, badges)
 - Backup settings and history (`backup_settings`, `backup_records`) and migration tracking (`schema_migrations`)
 
@@ -153,6 +153,7 @@ Use this procedure if the main VPS is completely destroyed. You need:
 
 ### Quick Recovery Checklist
 - [ ] All staff can sign in and see their assigned module/school.
-- [ ] `/admin/audit-logs` and `/financial-reports` match expected latest records.
+- [ ] `/admin/audit-logs`, `/financial-reports`, and `/garbage-fees/dashboard` (plus sample paid receipt numbers) match expected latest records.
+- [ ] If restoring an archive created before migration `000002_garbage_fee_schema` or `000012_garbage_fee_hardening`, restore into a fresh empty DB before running `migrate.sh`, and always use `BACKUP_RESTORE_DB_USER=uspb_app` so `uspb_backup` default privileges remain intact.
 - [ ] `BACKUP_ENCRYPTION_KEY` matches the fingerprint displayed in `/admin/backups`.
 - [ ] Cloudflare R2 sync is `Ready` and external uptime monitoring is green.

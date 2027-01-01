@@ -64,11 +64,8 @@ export interface ServiceConfig {
  *     3. Payment Management
  *     4. Annual Payment Records
  *
- * Note on routes: As confirmed by inspecting the existing project structure,
- * only the Dashboard page (/garbage-fees/dashboard) is currently implemented.
- * Following the strict instruction ("Do not invent route destinations or create
- * new pages as part of this task"), the other three items point to '#' with
- * an informative badge until their respective routes are built.
+ * Note on routes: All four Garbage Fee pages (/garbage-fees/dashboard,
+ * /garbage-fees/business, /garbage-fees/payment, /garbage-fees/annual) are implemented.
  */
 export const GARBAGE_FEES_SERVICE_CONFIG: ServiceConfig = {
   key: "garbage-fees",

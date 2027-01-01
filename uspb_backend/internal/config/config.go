@@ -81,7 +81,7 @@ func (c *Config) IsSMTPConfigured() bool {
 
 // Load reads configuration from environment variables and validates security-critical fields.
 func Load() (*Config, error) {
-	env := getEnv("APP_ENV", "development")
+	env := strings.ToLower(getEnv("APP_ENV", "development"))
 	jwtSecret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
 
 	if len(jwtSecret) < 32 {

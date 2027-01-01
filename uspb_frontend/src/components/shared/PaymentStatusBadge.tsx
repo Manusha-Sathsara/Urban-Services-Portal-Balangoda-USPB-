@@ -1,18 +1,13 @@
 /**
  * PaymentStatusBadge — Reusable badge for payment status.
- *
- * Displays "Paid", "Unpaid", or "Overdue" with appropriate color coding
- * consistent with the existing project patterns (see garbage-fees/page.tsx).
+ * Guards against unexpected or legacy status strings so tables never crash.
  */
 
 interface PaymentStatusBadgeProps {
-  status: "paid" | "unpaid" | "overdue";
+  status: string;
 }
 
-const badgeStyles: Record<
-  PaymentStatusBadgeProps["status"],
-  { bg: string; text: string; label: string }
-> = {
+const badgeStyles: Record<string, { bg: string; text: string; label: string }> = {
   paid: {
     bg: "bg-emerald-100",
     text: "text-emerald-800",
@@ -28,10 +23,25 @@ const badgeStyles: Record<
     text: "text-[#800000]",
     label: "Overdue",
   },
+  reversed: {
+    bg: "bg-slate-200",
+    text: "text-slate-700",
+    label: "Reversed",
+  },
+};
+
+const fallbackStyle = {
+  bg: "bg-slate-100",
+  text: "text-slate-700",
+  label: "Unknown",
 };
 
 export function PaymentStatusBadge({ status }: PaymentStatusBadgeProps) {
-  const { bg, text, label } = badgeStyles[status];
+  const key = String(status ?? "").trim().toLowerCase();
+  const { bg, text, label } = badgeStyles[key] ?? {
+    ...fallbackStyle,
+    label: key ? key.charAt(0).toUpperCase() + key.slice(1) : "Unknown",
+  };
   return (
     <span
       className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${bg} ${text}`}

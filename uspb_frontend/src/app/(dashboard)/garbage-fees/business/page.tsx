@@ -21,13 +21,20 @@
  */
 
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Eye,
+  PauseCircle,
+  Search,
+  Store,
+  X,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { BusinessStatusBadge } from "@/components/shared/BusinessStatusBadge";
 import {
-  MOCK_BUSINESSES,
   BUSINESS_TYPES,
   computeBusinessStats,
-  generateRegistrationNumber,
   type Business,
   type BusinessStatus,
   type BusinessType,
@@ -37,7 +44,18 @@ import {
   getCategoryByName,
   formatLKR,
 } from "@/lib/businessCategories";
-import { fetchBusinesses, createBusiness } from "@/services/garbageFeeService";
+import {
+  fetchBusinesses,
+  createBusiness,
+  toggleBusinessStatus,
+} from "@/services/garbageFeeService";
+import {
+  extractApiError,
+  getColomboToday,
+  isValidOptionalNic,
+  isValidPhoneNumber,
+  sanitizeTelHref,
+} from "@/lib/garbageFeeUtils";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -83,19 +101,18 @@ function formatDate(iso: string): string {
   });
 }
 
-function validateContactNumber(value: string): boolean {
-  // Accept Sri Lankan mobile / landline: 10-digit, optionally starting with +94
-  return /^(\+94|0)[0-9]{9}$/.test(value.replace(/\s/g, ""));
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Sub-component: Empty State
 // ─────────────────────────────────────────────────────────────────────────────
 function EmptyState({ filtered }: { filtered: boolean }) {
   return (
     <div className="py-16 text-center">
-      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] text-3xl grid place-items-center mx-auto mb-4">
-        {filtered ? "🔍" : "🏪"}
+      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-4">
+        {filtered ? (
+          <Search className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <Store className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000] mb-1">
         {filtered ? "No businesses match your search" : "No businesses registered yet"}
@@ -164,65 +181,6 @@ function Pagination({
           →
         </button>
       </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Sub-component: Row Action Menu
-// ─────────────────────────────────────────────────────────────────────────────
-function ActionMenu({
-  business,
-  onView,
-}: {
-  business: Business;
-  onView: (b: Business) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    function handler(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, [open]);
-
-  return (
-    <div className="relative" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        className="p-1.5 rounded hover:bg-[#f0e0df] text-[#8a5a58] hover:text-[#5a0000] transition-colors"
-        aria-label={`Actions for ${business.businessName}`}
-        aria-expanded={open}
-        aria-haspopup="menu"
-      >
-        <span className="text-lg leading-none">⋯</span>
-      </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-[#f0e6e5] bg-white shadow-[0_4px_16px_rgba(90,0,0,0.12)] py-1"
-        >
-          <button
-            role="menuitem"
-            type="button"
-            onClick={() => {
-              onView(business);
-              setOpen(false);
-            }}
-            className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
-          >
-            <span aria-hidden="true">👁️</span> View Details
-          </button>
-        </div>
-      )}
     </div>
   );
 }
@@ -394,13 +352,14 @@ function AddBusinessDrawer({
 }: {
   open: boolean;
   onClose: () => void;
-  onSuccess: (business: Business) => void;
+  onSuccess: (business: Business) => Promise<void>;
   existingRegNumbers: string[];
 }) {
   const [form, setForm] = useState<AddBusinessFormData>(EMPTY_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
 
   // Focus input on open
@@ -450,10 +409,12 @@ function AddBusinessDrawer({
 
     if (!form.ownerIdNumber.trim())
       errs.ownerIdNumber = "Owner ID (NIC) number is required.";
+    else if (!isValidOptionalNic(form.ownerIdNumber))
+      errs.ownerIdNumber = "Enter a valid Sri Lankan NIC (9 digits + V/X, or 12 digits).";
 
     if (!form.contactNumber.trim())
       errs.contactNumber = "Contact number is required.";
-    else if (!validateContactNumber(form.contactNumber))
+    else if (!isValidPhoneNumber(form.contactNumber))
       errs.contactNumber =
         "Enter a valid Sri Lankan phone number (e.g. 0712345678).";
 
@@ -481,11 +442,15 @@ function AddBusinessDrawer({
     if (errors[name as keyof FormErrors]) {
       setErrors((prev) => ({ ...prev, [name]: undefined }));
     }
+    if (serverError) {
+      setServerError(null);
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitted(true);
+    setServerError(null);
     const errs = validate();
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
@@ -493,16 +458,9 @@ function AddBusinessDrawer({
     }
     setSubmitting(true);
 
-    // ⚠️ No real backend API available yet — simulate async operation.
-    await new Promise((r) => setTimeout(r, 800));
-
     const newBusiness: Business = {
-      id: `biz-${Date.now()}`,
-      registrationNumber:
-        form.registrationNumber.trim() ||
-        generateRegistrationNumber(
-          existingRegNumbers.map((r, i) => ({ id: String(i) }) as Business)
-        ),
+      id: "",
+      registrationNumber: form.registrationNumber.trim(),
       businessName: form.businessName.trim(),
       ownerName: form.ownerName.trim(),
       ownerIdNumber: form.ownerIdNumber.trim(),
@@ -512,11 +470,16 @@ function AddBusinessDrawer({
       address: form.address.trim(),
       contactNumber: form.contactNumber.trim(),
       status: form.status,
-      createdAt: new Date().toISOString().slice(0, 10),
+      createdAt: getColomboToday(),
     };
 
-    setSubmitting(false);
-    onSuccess(newBusiness);
+    try {
+      await onSuccess(newBusiness);
+    } catch (err) {
+      setServerError(extractApiError(err, "Could not register business. Please check the form and try again."));
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -790,13 +753,34 @@ function AddBusinessDrawer({
             </Field>
           </section>
 
-          {/* Dev note */}
-          <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] text-amber-800 leading-relaxed">
-            <strong>⚠️ Development Note:</strong> The backend API is not yet connected.
-            Submitted businesses are stored in temporary in-memory state only and will
-            be lost on page refresh.
+          {/* Info note */}
+          <div className="rounded-lg border border-[#dcc6c4] bg-[#faf4f3] px-4 py-3 text-[11px] text-[#5a0000] leading-relaxed">
+            New businesses are saved directly to the Balangoda Urban Council database and receive an automatic sequential registration number when left blank.
           </div>
         </form>
+
+        {/* ── Inline Server Error Banner (Always Visible Above Footer) ────── */}
+        {serverError && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="shrink-0 mx-6 mb-3 rounded-lg border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs text-red-900 flex items-start gap-2.5"
+          >
+            <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
+            <div className="flex-1 leading-relaxed">
+              <p className="font-semibold text-red-900">Could not save business</p>
+              <p className="mt-0.5">{serverError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setServerError(null)}
+              className="p-0.5 rounded text-red-700 hover:bg-red-100 transition-colors shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          </div>
+        )}
 
         {/* ── Drawer Footer ───────────────────────────────────────────────── */}
         <div className="shrink-0 px-6 py-4 border-t border-[#f0e6e5] bg-white flex items-center justify-end gap-3">
@@ -876,7 +860,9 @@ function SuccessToast({
 // ─────────────────────────────────────────────────────────────────────────────
 export default function BusinessManagementPage() {
   // ── State ──────────────────────────────────────────────────────────────
-  const [businesses, setBusinesses] = useState<Business[]>(MOCK_BUSINESSES);
+  const [businesses, setBusinesses] = useState<Business[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | BusinessStatus>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -885,18 +871,33 @@ export default function BusinessManagementPage() {
   const [viewTarget, setViewTarget] = useState<Business | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Sync with backend API
+  const loadBusinesses = useCallback(async (isActive?: () => boolean) => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchBusinesses({ limit: 200 });
+      if (isActive && !isActive()) return;
+      setBusinesses((res.businesses ?? []) as Business[]);
+    } catch (err) {
+      if (isActive && !isActive()) return;
+      setBusinesses([]);
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load businesses.");
+    } finally {
+      if (!isActive || isActive()) setLoading(false);
+    }
+  }, []);
+
+  // Sync strictly with live backend API
   useEffect(() => {
     let active = true;
-    fetchBusinesses({ limit: 100 }).then((res) => {
-      if (active && res && res.businesses && res.businesses.length > 0) {
-        setBusinesses(res.businesses);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      void loadBusinesses(() => active);
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
-  }, []);
+  }, [loadBusinesses]);
 
   // ── Derived / filtered data ────────────────────────────────────────────
   const stats = useMemo(() => computeBusinessStats(businesses), [businesses]);
@@ -949,15 +950,25 @@ export default function BusinessManagementPage() {
   }, []);
 
   const handleBusinessAdded = useCallback(async (newBusiness: Business) => {
-    setBusinesses((prev) => [newBusiness, ...prev]);
+    setErrorMsg(null);
+    const created = await createBusiness({
+      registrationNumber: newBusiness.registrationNumber || undefined,
+      businessName: newBusiness.businessName,
+      ownerName: newBusiness.ownerName,
+      ownerIdNumber: newBusiness.ownerIdNumber,
+      businessType: newBusiness.businessType,
+      categorySinhalaName: newBusiness.categorySinhalaName,
+      price: newBusiness.price,
+      address: newBusiness.address,
+      contactNumber: newBusiness.contactNumber,
+      status: newBusiness.status,
+    });
+    setBusinesses((prev) => [created as Business, ...prev]);
     setDrawerOpen(false);
-    setToast(`"${newBusiness.businessName}" has been registered successfully.`);
-    try {
-      await createBusiness(newBusiness);
-    } catch (err) {
-      console.warn("Backend sync failed:", err);
-    }
+    setToast(`"${created.businessName}" (${created.registrationNumber}) registered successfully.`);
   }, []);
+
+  void toggleBusinessStatus;
 
   const existingRegNumbers = useMemo(
     () => businesses.map((b) => b.registrationNumber),
@@ -1003,21 +1014,21 @@ export default function BusinessManagementPage() {
           label="Total Registered Businesses"
           value={stats.total}
           description="All registered businesses in the system"
-          icon="🏪"
+          icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
           variant="default"
         />
         <StatCard
           label="Active Businesses"
           value={stats.active}
           description="Currently active and operational businesses"
-          icon="✅"
+          icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
           variant="success"
         />
         <StatCard
           label="Inactive Businesses"
           value={stats.inactive}
           description="Deactivated or temporarily closed businesses"
-          icon="⏸️"
+          icon={<PauseCircle className="h-5 w-5" strokeWidth={1.75} />}
           variant="warning"
         />
       </div>
@@ -1039,29 +1050,28 @@ export default function BusinessManagementPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="business-search"
                 type="search"
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Search by business name, owner name, or registration number..."
-                className="w-full rounded border border-[#dcc6c4] bg-white pl-9 pr-4 py-2 text-sm text-[#4a4a4a] placeholder:text-[#c0a8a6] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#800000]/30"
+                className="w-full rounded border border-[#dcc6c4] bg-white pl-9 pr-8 py-2 text-sm text-[#4a4a4a] placeholder:text-[#c0a8a6] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#800000]/30"
                 aria-label="Search businesses"
               />
               {search && (
                 <button
                   type="button"
                   onClick={() => handleSearchChange("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] text-xs p-0.5"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] p-0.5"
                   aria-label="Clear search"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -1160,29 +1170,32 @@ export default function BusinessManagementPage() {
             >
               <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Reg. Number
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Reg. No.
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Owner Name
+                  <th scope="col" className="px-3.5 py-3">
+                    Owner
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Type
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Address
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
                     Contact
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Actions
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-3.5 py-3 whitespace-nowrap text-right shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
+                    Action
                   </th>
                 </tr>
               </thead>
@@ -1190,43 +1203,38 @@ export default function BusinessManagementPage() {
                 {paginated.map((business) => (
                   <tr
                     key={business.id}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
                     {/* Reg. Number */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3">
                       <span className="font-mono text-[11px] text-[#8a5a58] whitespace-nowrap">
                         {business.registrationNumber}
                       </span>
                     </td>
 
                     {/* Business Name */}
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[13px] text-[#5a0000] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[165px]">
+                      <span className="font-semibold text-[13px] text-[#5a0000] leading-snug whitespace-normal block">
                         {business.businessName}
                       </span>
                     </td>
 
                     {/* Owner Name */}
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-[12.5px] max-w-[150px] whitespace-normal leading-snug">
                       <span>{business.ownerName}</span>
-                      {business.ownerIdNumber && (
-                        <span className="block font-mono text-[10.5px] text-[#8a5a58]">
-                          NIC: {business.ownerIdNumber}
-                        </span>
-                      )}
                     </td>
 
-                    {/* Business Type */}
-                    <td className="px-5 py-3">
-                      <span className="text-[12px] text-[#8a5a58] whitespace-nowrap">
+                    {/* Business Type (wraps long categories onto 2+ lines cleanly) */}
+                    <td className="px-3.5 py-3 max-w-[175px]">
+                      <span className="text-[12px] text-[#5a0000] font-medium leading-snug whitespace-normal block">
                         {business.businessType}
                       </span>
                     </td>
 
                     {/* Address */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3 max-w-[175px]">
                       <span
-                        className="text-[12px] text-[#4a4a4a] block max-w-[200px] leading-snug"
+                        className="text-[12px] text-[#4a4a4a] block leading-snug whitespace-normal"
                         title={business.address}
                       >
                         {business.address}
@@ -1236,7 +1244,7 @@ export default function BusinessManagementPage() {
                     {/* Contact */}
                     <td className="px-5 py-3 text-[13px] whitespace-nowrap">
                       <a
-                        href={`tel:${business.contactNumber}`}
+                        href={sanitizeTelHref(business.contactNumber)}
                         className="text-[#5a0000] hover:underline"
                       >
                         {business.contactNumber}
@@ -1249,11 +1257,16 @@ export default function BusinessManagementPage() {
                     </td>
 
                     {/* Actions */}
-                    <td className="px-5 py-3 text-right">
-                      <ActionMenu
-                        business={business}
-                        onView={setViewTarget}
-                      />
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
+                      <button
+                        type="button"
+                        onClick={() => setViewTarget(business)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
+                        aria-label={`View details for ${business.businessName}`}
+                      >
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>View</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -1273,11 +1286,11 @@ export default function BusinessManagementPage() {
         {/* Data source note */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying mock data for development. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/businesses
-            </code>{" "}
-            when the backend is available.
+            {loading
+              ? "Loading registered businesses..."
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : `Showing ${businesses.length} registered businesses from Balangoda Urban Council database.`}
           </p>
         </div>
       </section>

@@ -19,6 +19,16 @@
  */
 
 import { useState, useMemo, useEffect } from "react";
+import {
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Coins,
+  Eye,
+  Search,
+  Store,
+  X,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import { CollectionSummary } from "@/components/shared/CollectionSummary";
@@ -26,28 +36,24 @@ import {
   RegisterBusinessModal,
   NewBusinessData,
 } from "@/components/garbage-fees/RegisterBusinessModal";
-import {
-  MOCK_BUSINESS_RECORDS,
-  AVAILABLE_YEARS,
-  DEFAULT_YEAR,
-  computeDashboardStats,
-  type BusinessFeeRecord,
-} from "./mockData";
 import { formatLKR } from "@/lib/businessCategories";
-import { fetchDashboard, createBusiness } from "@/services/garbageFeeService";
+import {
+  fetchDashboard,
+  fetchNextRegistrationNumber,
+  createBusiness,
+} from "@/services/garbageFeeService";
+import {
+  formatColomboDate,
+  getColomboYear,
+  sanitizeTelHref,
+} from "@/lib/garbageFeeUtils";
+import type { BusinessFeeRecord, DashboardStats } from "@/types";
 
 // ---------------------------------------------------------------------------
-// Utility: format ISO date to a readable string
+// Utility: format ISO date to a readable string (Sri Lanka timezone safe)
 // ---------------------------------------------------------------------------
 function formatDate(iso?: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatColomboDate(iso);
 }
 
 // ---------------------------------------------------------------------------
@@ -101,8 +107,12 @@ function EmptyState({
 }) {
   return (
     <div className="py-12 text-center">
-      <div className="w-12 h-12 rounded-full bg-[#f0e0df] text-[#5a0000] text-2xl grid place-items-center mx-auto mb-3">
-        {filtered ? "🔍" : "📋"}
+      <div className="w-12 h-12 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-3">
+        {filtered ? (
+          <Search className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <ClipboardList className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000]">
         {filtered
@@ -218,7 +228,7 @@ function BusinessRecordDetailsModal({
             <span className="text-[#8a5a58] font-medium shrink-0">Contact Number</span>
             <span className="font-mono text-[#4a4a4a]">
               {record.contactNumber ? (
-                <a href={`tel:${record.contactNumber}`} className="text-[#5a0000] hover:underline">
+                <a href={sanitizeTelHref(record.contactNumber)} className="text-[#5a0000] hover:underline">
                   {record.contactNumber}
                 </a>
               ) : (
@@ -310,8 +320,21 @@ function SuccessToast({
 // Main Dashboard Page
 // ---------------------------------------------------------------------------
 export default function GarbageFeeDashboardPage() {
-  const [selectedYear, setSelectedYear] = useState<number>(DEFAULT_YEAR);
-  const [records, setRecords] = useState<BusinessFeeRecord[]>(MOCK_BUSINESS_RECORDS);
+  const [selectedYear, setSelectedYear] = useState<number>(getColomboYear());
+  const [availableYears, setAvailableYears] = useState<number[]>([getColomboYear()]);
+  const [records, setRecords] = useState<BusinessFeeRecord[]>([]);
+  const [stats, setStats] = useState<DashboardStats>({
+    totalBusinesses: 0,
+    paidBusinesses: 0,
+    unpaidBusinesses: 0,
+    totalCollected: 0,
+    totalExpected: 0,
+    collectionRate: 0,
+  });
+  const [serverTypes, setServerTypes] = useState<string[]>([]);
+  const [nextRegistrationNumber, setNextRegistrationNumber] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -321,52 +344,54 @@ export default function GarbageFeeDashboardPage() {
   const [viewingRecord, setViewingRecord] = useState<BusinessFeeRecord | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Sync data with backend API with seamless fallback
+  const loadDashboard = useMemo(
+    () => async (yr: number, isActive?: () => boolean) => {
+      setLoading(true);
+      setErrorMsg(null);
+      try {
+        const [res, nextReg] = await Promise.all([
+          fetchDashboard(yr, { limit: 200 }),
+          fetchNextRegistrationNumber(yr),
+        ]);
+        if (isActive && !isActive()) return;
+        setRecords(res.records ?? []);
+        setStats(res.stats);
+        setAvailableYears(res.availableYears?.length ? res.availableYears : [yr]);
+        setServerTypes(res.businessTypes ?? []);
+        setNextRegistrationNumber(nextReg);
+      } catch (err) {
+        if (isActive && !isActive()) return;
+        setRecords([]);
+        setErrorMsg(err instanceof Error ? err.message : "Failed to load dashboard data.");
+      } finally {
+        if (!isActive || isActive()) setLoading(false);
+      }
+    },
+    []
+  );
+
+  // Sync data strictly from live backend API (clear stale year rows first)
   useEffect(() => {
     let active = true;
-    fetchDashboard(selectedYear).then((res) => {
-      if (active && res && res.records && res.records.length > 0) {
-        setRecords(res.records);
-      }
-    });
+    const tid = window.setTimeout(() => {
+      void loadDashboard(selectedYear, () => active);
+    }, 0);
     return () => {
       active = false;
+      window.clearTimeout(tid);
     };
-  }, [selectedYear]);
-
-  // Derive dashboard stats from state records for selectedYear
-  const stats = useMemo(
-    () => computeDashboardStats(records, selectedYear),
-    [records, selectedYear]
-  );
+  }, [selectedYear, loadDashboard]);
 
   // All records for the selected fee year
-  const yearRecords = useMemo(
-    () => records.filter((r) => r.feeYear === selectedYear),
-    [records, selectedYear]
-  );
+  const yearRecords = records;
 
-  // Generate next sequential registration number for the selected year
-  const nextRegistrationNumber = useMemo(() => {
-    const prefix = `BAL-BUS-${selectedYear}-`;
-    const yearMatches = records
-      .filter((r) => r.id.startsWith(prefix))
-      .map((r) => {
-        const numPart = parseInt(r.id.replace(prefix, ""), 10);
-        return isNaN(numPart) ? 0 : numPart;
-      });
-    const maxNum = yearMatches.length > 0 ? Math.max(...yearMatches) : 0;
-    return `BAL-BUS-${selectedYear}-${String(maxNum + 1).padStart(3, "0")}`;
-  }, [records, selectedYear]);
-
-  // Dynamically derive available business types from existing records
   const availableBusinessTypes = useMemo(() => {
-    const types = new Set<string>();
+    const types = new Set<string>(serverTypes);
     records.forEach((r) => {
       if (r.businessType) types.add(r.businessType);
     });
     return Array.from(types).sort();
-  }, [records]);
+  }, [serverTypes, records]);
 
   // Filtered records matching search and filter selections
   const filteredRecords = useMemo(() => {
@@ -375,9 +400,11 @@ export default function GarbageFeeDashboardPage() {
       const matchesSearch =
         !q ||
         record.businessName.toLowerCase().includes(q) ||
+        (record.registrationNumber && record.registrationNumber.toLowerCase().includes(q)) ||
         (record.ownerName && record.ownerName.toLowerCase().includes(q)) ||
         (record.ownerIdNumber && record.ownerIdNumber.toLowerCase().includes(q)) ||
         (record.address && record.address.toLowerCase().includes(q)) ||
+        (record.receiptNumber && record.receiptNumber.toLowerCase().includes(q)) ||
         record.id.toLowerCase().includes(q);
 
       const matchesStatus =
@@ -402,12 +429,12 @@ export default function GarbageFeeDashboardPage() {
     setTypeFilter("all");
   };
 
-  // Handle new business registration from the modal form
+  // Await live backend registration before closing modal or showing success
   const handleRegisterBusiness = async (data: NewBusinessData) => {
     const wardName = data.ward.includes(" - ") ? data.ward.split(" - ")[0] : data.ward;
-
-    const newRecord: BusinessFeeRecord = {
-      id: data.registrationNumber,
+    setErrorMsg(null);
+    const created = await createBusiness({
+      registrationNumber: data.registrationNumber || undefined,
       businessName: data.businessName,
       ownerName: data.ownerName,
       ownerIdNumber: data.ownerIdNumber,
@@ -417,38 +444,18 @@ export default function GarbageFeeDashboardPage() {
       address: data.address,
       contactNumber: data.contactNumber,
       ward: wardName,
+      price: data.price,
       feeYear: selectedYear,
-      feeAmount: data.price,
-      status: "unpaid",
-    };
+      status: "active",
+    });
 
-    setRecords((prev) => [newRecord, ...prev]);
-
-    // Send to backend API
-    try {
-      await createBusiness({
-        registrationNumber: data.registrationNumber,
-        businessName: data.businessName,
-        ownerName: data.ownerName,
-        ownerIdNumber: data.ownerIdNumber,
-        businessType: data.categoryName,
-        categorySinhalaName: data.categorySinhalaName,
-        categoryId: data.categoryId,
-        address: data.address,
-        contactNumber: data.contactNumber,
-        ward: wardName,
-        price: data.price,
-        feeYear: selectedYear,
-        status: "active",
-      });
-    } catch (err) {
-      console.warn("Backend registration error handled:", err);
-    }
-
+    await loadDashboard(selectedYear);
     setToastMessage(
-      `"${data.businessName}" registered successfully under "${data.categoryName}" with annual fee of ${formatLKR(data.price)}.`
+      `"${created.businessName}" (${created.registrationNumber}) registered with annual fee ${formatLKR(created.price ?? data.price)}.`
     );
   };
+
+  const AVAILABLE_YEARS = availableYears;
 
   return (
     <div className="space-y-6">
@@ -491,28 +498,28 @@ export default function GarbageFeeDashboardPage() {
           label="Total Businesses"
           value={stats.totalBusinesses}
           description="Registered active businesses for this fee year"
-          icon="🏪"
+          icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
           variant="default"
         />
         <StatCard
           label="Paid Businesses"
           value={stats.paidBusinesses}
           description="Businesses that have paid their annual fee"
-          icon="✅"
+          icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
           variant="success"
         />
         <StatCard
           label="Unpaid Businesses"
           value={stats.unpaidBusinesses}
           description="Businesses with outstanding annual fees"
-          icon="⏳"
+          icon={<Clock className="h-5 w-5" strokeWidth={1.75} />}
           variant="warning"
         />
         <StatCard
           label="Fee Collection"
           value={formatLKR(stats.totalCollected)}
           description="Total amount collected for the selected year"
-          icon="💰"
+          icon={<Coins className="h-5 w-5" strokeWidth={1.75} />}
           variant="revenue"
         />
       </div>
@@ -545,12 +552,11 @@ export default function GarbageFeeDashboardPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="dashboard-search"
                 type="search"
@@ -564,10 +570,10 @@ export default function GarbageFeeDashboardPage() {
                 <button
                   type="button"
                   onClick={() => setSearch("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] text-xs p-0.5"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] p-0.5"
                   aria-label="Clear search query"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -668,30 +674,33 @@ export default function GarbageFeeDashboardPage() {
               className="min-w-full divide-y divide-[#f0e6e5] text-left text-sm"
               aria-label={`Business payment records for ${selectedYear}`}
             >
-              <thead className="bg-[#fcf8f7] text-xs uppercase font-semibold text-[#8a5a58]">
+              <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-4 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-4 py-3">
                     Category
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3">
                     Ward
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Fee Year
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Year
                   </th>
-                  <th scope="col" className="px-5 py-3 text-right whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 text-right whitespace-nowrap">
                     Annual Fee
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Date
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Paid On
                   </th>
-                  <th scope="col" className="px-5 py-3 text-right whitespace-nowrap">
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-4 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
                     Action
                   </th>
                 </tr>
@@ -700,57 +709,47 @@ export default function GarbageFeeDashboardPage() {
                 {filteredRecords.map((record) => (
                   <tr
                     key={record.id}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[#5a0000] block text-[13.5px]">
+                    <td className="px-4 py-3 max-w-[190px]">
+                      <span className="font-semibold text-[#5a0000] block text-[13.5px] leading-snug whitespace-normal">
                         {record.businessName}
                       </span>
-                      {record.ownerName && (
-                        <span className="text-xs text-[#8a5a58] block">
-                          {record.ownerName}
-                          {record.ownerIdNumber && (
-                            <span className="font-mono text-[10.5px] ml-1.5 text-[#8a5a58]">
-                              • NIC: {record.ownerIdNumber}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                      <span className="font-mono text-[10px] text-[#8a5a58]">
-                        {record.id}
-                      </span>
                     </td>
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">
+                    <td className="px-4 py-3 text-[12.5px] max-w-[200px] whitespace-normal leading-snug">
                       <span className="text-[#5a0000] font-medium block">
                         {record.businessType || "—"}
                       </span>
                       {record.categorySinhalaName && (
-                        <span className="text-xs text-[#8a5a58] block mt-0.5">
+                        <span className="text-[11.5px] text-[#8a5a58] block mt-0.5">
                           {record.categorySinhalaName}
                         </span>
                       )}
                     </td>
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">{record.ward}</td>
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap font-medium text-[#5a0000]">
+                    <td className="px-3 py-3 text-[12.5px] max-w-[145px] whitespace-normal leading-snug">
+                      {record.ward}
+                    </td>
+                    <td className="px-3 py-3 text-[12.5px] whitespace-nowrap font-medium text-[#5a0000]">
                       FY {record.feeYear}
                     </td>
-                    <td className="px-5 py-3 text-right font-medium text-[13px] whitespace-nowrap">
+                    <td className="px-3 py-3 text-right font-medium text-[12.5px] tabular-nums whitespace-nowrap">
                       {formatLKR(record.feeAmount)}
                     </td>
-                    <td className="px-5 py-3 whitespace-nowrap">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <PaymentStatusBadge status={record.status} />
                     </td>
-                    <td className="px-5 py-3 text-[13px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3 py-3 text-[12.5px] text-[#8a5a58] whitespace-nowrap">
                       {formatDate(record.paymentDate)}
                     </td>
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-4 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
                       <button
                         type="button"
                         onClick={() => setViewingRecord(record)}
-                        className="inline-flex items-center gap-1 rounded border border-[#dcc6c4] bg-white px-2.5 py-1 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
                         aria-label={`View details for ${record.businessName}`}
                       >
-                        <span aria-hidden="true">👁️</span> View
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>View</span>
                       </button>
                     </td>
                   </tr>
@@ -760,14 +759,14 @@ export default function GarbageFeeDashboardPage() {
           </div>
         )}
 
-        {/* Table footer — data source note */}
+        {/* Table footer — live status note */}
         <div className="px-6 py-3 border-t border-[#f0e6e5] bg-[#fcf8f7] rounded-b-lg">
           <p className="text-[10.5px] text-[#8a5a58]">
-            ⚠️ Displaying mock data for development. Connect to{" "}
-            <code className="font-mono text-[10px]">
-              GET /api/v1/garbage-fees/dashboard?year={selectedYear}
-            </code>{" "}
-            when the backend is available.
+            {loading
+              ? "Loading live municipal records..."
+              : errorMsg
+              ? `Error: ${errorMsg}`
+              : `Showing live FY ${selectedYear} records from Balangoda Urban Council database.`}
           </p>
         </div>
       </section>

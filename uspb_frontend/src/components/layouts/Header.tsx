@@ -4,6 +4,7 @@ import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { getServiceConfig } from "@/lib/serviceConfig";
+import { useAuth } from "@/lib/auth";
 
 export interface HeaderProps {
   serviceName?: string;
@@ -11,7 +12,8 @@ export interface HeaderProps {
 
 export function Header({ serviceName: customServiceName }: HeaderProps) {
   const pathname = usePathname();
-  const config = getServiceConfig(pathname);
+  const { user } = useAuth();
+  const config = getServiceConfig(pathname, user?.role);
   const activeServiceName = customServiceName || config.serviceName;
 
   return (
