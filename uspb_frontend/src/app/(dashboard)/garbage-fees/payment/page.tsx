@@ -22,6 +22,19 @@
  */
 
 import { useState, useMemo, useRef, useEffect } from "react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Coins,
+  CreditCard,
+  Eye,
+  Pencil,
+  Save,
+  Search,
+  Store,
+  X,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import {
@@ -124,8 +137,12 @@ function EmptyState({
 }) {
   return (
     <div className="py-16 text-center">
-      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] text-3xl grid place-items-center mx-auto mb-4">
-        {filtered ? "🔍" : "💳"}
+      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-4">
+        {filtered ? (
+          <Search className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <CreditCard className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000] mb-1">
         {filtered ? "No payment records match your filters" : "No payment records available"}
@@ -263,7 +280,7 @@ function ActionMenu({
             }}
             className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
           >
-            <span aria-hidden="true">👁️</span> View Details
+            <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> View Details
           </button>
 
           {record.status === "unpaid" ? (
@@ -276,7 +293,7 @@ function ActionMenu({
               }}
               className="flex w-full items-center gap-2 px-4 py-2 text-sm font-semibold text-emerald-700 hover:bg-emerald-50 transition-colors text-left"
             >
-              <span aria-hidden="true">💳</span> Record Payment
+              <CreditCard className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Record Payment
             </button>
           ) : (
             <button
@@ -288,7 +305,7 @@ function ActionMenu({
               }}
               className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
             >
-              <span aria-hidden="true">✏️</span> Update Status
+              <Pencil className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Update Status
             </button>
           )}
         </div>
@@ -415,7 +432,7 @@ function ViewPaymentDetailsModal({
               }}
               className="btn-hover-fx inline-flex items-center gap-1.5 rounded bg-[#800000] px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm hover:bg-[#5a0000]"
             >
-              <span aria-hidden="true">💳</span> Record Payment Now
+              <CreditCard className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> Record Payment Now
             </button>
           ) : (
             <div />
@@ -662,9 +679,7 @@ function RecordPaymentDrawerForm({
             className="rounded-lg border border-red-300 bg-red-50 p-3.5 text-xs text-red-800 leading-relaxed flex items-start gap-2.5"
             role="alert"
           >
-            <span className="text-base leading-none shrink-0" aria-hidden="true">
-              ⚠️
-            </span>
+            <AlertTriangle className="h-4 w-4 text-red-700 shrink-0 mt-0.5" strokeWidth={1.75} aria-hidden="true" />
             <span>{errors.duplicate}</span>
           </div>
         )}
@@ -884,10 +899,9 @@ function RecordPaymentDrawerForm({
           </div>
         </section>
 
-        {/* Development state warning */}
-        <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] text-amber-800 leading-relaxed">
-          <strong>⚠️ Development Notice:</strong> Backend API is not yet connected.
-          Changes are saved in temporary in-memory state for demonstration and will reset on page reload.
+        {/* Live persistence note */}
+        <div className="rounded-lg border border-[#dcc6c4] bg-[#faf4f3] px-4 py-3 text-[11px] text-[#5a0000] leading-relaxed">
+          Payments are saved directly to the Balangoda Urban Council database. Leave Receipt Number blank to auto-assign the next official sequential receipt number.
         </div>
       </form>
 
@@ -917,7 +931,7 @@ function RecordPaymentDrawerForm({
             </>
           ) : (
             <>
-              <span aria-hidden="true">💾</span>
+              <Save className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
               {isEditMode ? "Save Changes" : "Save Payment"}
             </>
           )}
@@ -1284,7 +1298,7 @@ export default function PaymentManagementPage() {
                 ? "Total fee obligations across all years"
                 : `Eligible registered businesses for FY ${yearFilter}`
             }
-            icon="🏪"
+            icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
             variant="default"
           />
           <StatCard
@@ -1295,7 +1309,7 @@ export default function PaymentManagementPage() {
                 ? "Total settled annual payments"
                 : `Businesses that completed payments for ${yearFilter}`
             }
-            icon="✅"
+            icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
             variant="success"
           />
           <StatCard
@@ -1306,7 +1320,7 @@ export default function PaymentManagementPage() {
                 ? "Total outstanding fee balances"
                 : `Businesses with pending fees for ${yearFilter}`
             }
-            icon="⏳"
+            icon={<Clock className="h-5 w-5" strokeWidth={1.75} />}
             variant="warning"
           />
           <StatCard
@@ -1317,7 +1331,7 @@ export default function PaymentManagementPage() {
                 ? "Cumulative garbage fee revenue collected"
                 : `Total revenue collected in FY ${yearFilter}`
             }
-            icon="💰"
+            icon={<Coins className="h-5 w-5" strokeWidth={1.75} />}
             variant="revenue"
           />
         </div>
@@ -1340,18 +1354,17 @@ export default function PaymentManagementPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="payment-search"
                 type="search"
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
-                placeholder="Search by business name or registration number..."
+                placeholder="Search by business name, registration no., or receipt no...."
                 className="w-full rounded border border-[#dcc6c4] bg-white pl-9 pr-8 py-2 text-sm text-[#4a4a4a] placeholder:text-[#c0a8a6] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#800000]/30"
                 aria-label="Search payment records"
               />
@@ -1359,10 +1372,10 @@ export default function PaymentManagementPage() {
                 <button
                   type="button"
                   onClick={() => handleSearchChange("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] text-xs p-0.5"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] p-0.5"
                   aria-label="Clear search"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -1492,28 +1505,31 @@ export default function PaymentManagementPage() {
             >
               <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Registration No.
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Reg. No.
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Type
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Fee Year
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Year
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Annual Fee (LKR)
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap text-right">
+                    Fee (LKR)
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Date
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Paid On
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-3.5 py-3 whitespace-nowrap text-right shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
                     Actions
                   </th>
                 </tr>
@@ -1522,51 +1538,51 @@ export default function PaymentManagementPage() {
                 {paginatedRecords.map((record) => (
                   <tr
                     key={record.id}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
                     {/* Business Name */}
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[13px] text-[#5a0000] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[175px]">
+                      <span className="font-semibold text-[13px] text-[#5a0000] leading-snug whitespace-normal block">
                         {record.businessName}
                       </span>
                     </td>
 
                     {/* Registration No */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3">
                       <span className="font-mono text-[11px] text-[#8a5a58] whitespace-nowrap">
                         {record.registrationNumber}
                       </span>
                     </td>
 
                     {/* Business Type */}
-                    <td className="px-5 py-3">
-                      <span className="text-[12px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[180px]">
+                      <span className="text-[12px] text-[#5a0000] font-medium leading-snug whitespace-normal block">
                         {record.businessType}
                       </span>
                     </td>
 
                     {/* Fee Year */}
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap font-medium text-[#5a0000]">
+                    <td className="px-3 py-3 text-[12.5px] whitespace-nowrap font-medium text-[#5a0000]">
                       FY {record.feeYear}
                     </td>
 
                     {/* Annual Fee Amount (LKR) */}
-                    <td className="px-5 py-3 text-right font-medium text-[13px] whitespace-nowrap">
+                    <td className="px-3 py-3 text-right font-medium text-[12.5px] tabular-nums whitespace-nowrap">
                       {formatLKR(record.amount)}
                     </td>
 
                     {/* Status Badge */}
-                    <td className="px-5 py-3">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <PaymentStatusBadge status={record.status} />
                     </td>
 
                     {/* Payment Date */}
-                    <td className="px-5 py-3 text-[13px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3 py-3 text-[12.5px] text-[#8a5a58] whitespace-nowrap">
                       {formatDate(record.paymentDate)}
                     </td>
 
                     {/* Actions Menu */}
-                    <td className="px-5 py-3 text-right">
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
                       <ActionMenu
                         record={record}
                         onView={setViewingRecord}

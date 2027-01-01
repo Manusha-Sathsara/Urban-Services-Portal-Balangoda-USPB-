@@ -4,7 +4,7 @@
 
 INSERT INTO businesses (id, registration_number, business_name, owner_name, owner_id_number, business_type, category_sinhala_name, category_id, price, ward, address, contact_number, status, created_at, updated_at)
 VALUES
-('biz-001', 'BAL-BUS-2024-001', 'Balangoda Commercial Hub', 'Sunil K. Perera', '197812345678', 'General / Mixed Trading', 'මිශ්ර වෙළෙඳාම', 14, 4500.00, 'Ward 01 - Balangoda Town', 'No. 12, Main Street, Balangoda', '0712345678', 'active', '2024-01-15T00:00:00+05:30', '2024-01-15T00:00:00+05:30'),
+('biz-001', 'BAL-BUS-2024-001', 'Balangoda Commercial Hub', 'Sunil K. Perera', '197812345678', 'General / Mixed Trading', 'මිශ්‍ර වෙළෙඳාම', 14, 4500.00, 'Ward 01 - Balangoda Town', 'No. 12, Main Street, Balangoda', '0712345678', 'active', '2024-01-15T00:00:00+05:30', '2024-01-15T00:00:00+05:30'),
 ('biz-002', 'BAL-BUS-2024-002', 'K. G. Perera General Store', 'Kamala G. Perera', '198256789012', 'Retail Shops', 'සිල්ලර කඩ', 8, 2500.00, 'Ward 03 - Pettigala', 'No. 34, Temple Road, Balangoda', '0778901234', 'active', '2024-02-20T00:00:00+05:30', '2024-02-20T00:00:00+05:30'),
 ('biz-003', 'BAL-BUS-2024-003', 'Balangoda Bakery & Sweets', 'Priyantha D. Silva', '198590123456', 'Bakeries', 'බේකරි', 3, 6500.00, 'Ward 02 - Kirindigala', 'No. 7, New Town Road, Balangoda', '0714567890', 'active', '2024-03-10T00:00:00+05:30', '2024-03-10T00:00:00+05:30'),
 ('biz-004', 'BAL-BUS-2024-004', 'Sunrise Pharmacy (Pvt) Ltd', 'Dr. Nimal R. Fernando', '197523456789', 'Pharmacies', 'බෙහෙත් වෙළඳසැල්', 28, 3200.00, 'Ward 06 - Hospital Road', 'No. 56, Hospital Road, Balangoda', '0453456789', 'active', '2024-01-28T00:00:00+05:30', '2024-01-28T00:00:00+05:30'),
@@ -12,7 +12,7 @@ VALUES
 ('biz-006', 'BAL-BUS-2024-006', 'Lanka Textile Emporium', 'Sandya A. Wijesinghe', '199145678901', 'Clothing Stores', 'රෙදි කඩ', 4, 6500.00, 'Ward 01 - Balangoda Town', 'No. 23, Market Street, Balangoda', '0769876543', 'inactive', '2024-02-14T00:00:00+05:30', '2024-02-14T00:00:00+05:30'),
 ('biz-007', 'BAL-BUS-2024-007', 'City Supermarket (Pvt) Ltd', 'Ruwan C. Jayawardena', '198356789012', 'Supermarkets', 'සුපිරි වෙළඳසැල්', 7, 15600.00, 'Ward 12 - New Town', 'No. 45, New Road, Balangoda', '0712233445', 'active', '2024-01-05T00:00:00+05:30', '2024-01-05T00:00:00+05:30'),
 ('biz-008', 'BAL-BUS-2024-008', 'Green Valley Restaurant', 'Malkanthi S. Ranasinghe', '198767890123', 'Rice Shops, Restaurants, Tea & Coffee Shops', 'බත් කඩ, ආපනශාලා, තේ කඩ, කෝපි කඩ', 5, 3600.00, 'Ward 03 - Pettigala', 'No. 18, Court Road, Balangoda', '0783456789', 'active', '2024-03-25T00:00:00+05:30', '2024-03-25T00:00:00+05:30'),
-('biz-009', 'BAL-BUS-2024-009', 'Balangoda IT Solutions', 'Kavinda T. Wickramasinghe', '199578901234', 'Printing Services', 'මුද්රණ කටයුතු', 18, 2400.00, 'Ward 07 - Barnes Ratwatte Mawatha', 'No. 5, Station Road, Balangoda', '0701234567', 'active', '2024-05-12T00:00:00+05:30', '2024-05-12T00:00:00+05:30'),
+('biz-009', 'BAL-BUS-2024-009', 'Balangoda IT Solutions', 'Kavinda T. Wickramasinghe', '199578901234', 'Printing Services', 'මුද්‍රණ කටයුතු', 18, 2400.00, 'Ward 07 - Barnes Ratwatte Mawatha', 'No. 5, Station Road, Balangoda', '0701234567', 'active', '2024-05-12T00:00:00+05:30', '2024-05-12T00:00:00+05:30'),
 ('biz-010', 'BAL-BUS-2024-010', 'Saman Guest Inn', 'Gamini S. Dissanayake', '197289012345', 'Guest Houses', 'ගෙස්ට් හවුස්', 1, 6000.00, 'Ward 05 - Rassagala Road', 'No. 3, Rassagala Road, Balangoda', '0452223344', 'active', '2024-01-20T00:00:00+05:30', '2024-01-20T00:00:00+05:30')
 ON CONFLICT (id) DO NOTHING;
 

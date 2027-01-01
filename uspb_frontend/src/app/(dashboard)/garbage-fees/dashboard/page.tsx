@@ -19,6 +19,16 @@
  */
 
 import { useState, useMemo, useEffect } from "react";
+import {
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Coins,
+  Eye,
+  Search,
+  Store,
+  X,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import { CollectionSummary } from "@/components/shared/CollectionSummary";
@@ -97,8 +107,12 @@ function EmptyState({
 }) {
   return (
     <div className="py-12 text-center">
-      <div className="w-12 h-12 rounded-full bg-[#f0e0df] text-[#5a0000] text-2xl grid place-items-center mx-auto mb-3">
-        {filtered ? "🔍" : "📋"}
+      <div className="w-12 h-12 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-3">
+        {filtered ? (
+          <Search className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <ClipboardList className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000]">
         {filtered
@@ -484,28 +498,28 @@ export default function GarbageFeeDashboardPage() {
           label="Total Businesses"
           value={stats.totalBusinesses}
           description="Registered active businesses for this fee year"
-          icon="🏪"
+          icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
           variant="default"
         />
         <StatCard
           label="Paid Businesses"
           value={stats.paidBusinesses}
           description="Businesses that have paid their annual fee"
-          icon="✅"
+          icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
           variant="success"
         />
         <StatCard
           label="Unpaid Businesses"
           value={stats.unpaidBusinesses}
           description="Businesses with outstanding annual fees"
-          icon="⏳"
+          icon={<Clock className="h-5 w-5" strokeWidth={1.75} />}
           variant="warning"
         />
         <StatCard
           label="Fee Collection"
           value={formatLKR(stats.totalCollected)}
           description="Total amount collected for the selected year"
-          icon="💰"
+          icon={<Coins className="h-5 w-5" strokeWidth={1.75} />}
           variant="revenue"
         />
       </div>
@@ -538,12 +552,11 @@ export default function GarbageFeeDashboardPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="dashboard-search"
                 type="search"
@@ -557,10 +570,10 @@ export default function GarbageFeeDashboardPage() {
                 <button
                   type="button"
                   onClick={() => setSearch("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] text-xs p-0.5"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] p-0.5"
                   aria-label="Clear search query"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -661,30 +674,33 @@ export default function GarbageFeeDashboardPage() {
               className="min-w-full divide-y divide-[#f0e6e5] text-left text-sm"
               aria-label={`Business payment records for ${selectedYear}`}
             >
-              <thead className="bg-[#fcf8f7] text-xs uppercase font-semibold text-[#8a5a58]">
+              <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-4 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-4 py-3">
                     Category
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3">
                     Ward
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Fee Year
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Year
                   </th>
-                  <th scope="col" className="px-5 py-3 text-right whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 text-right whitespace-nowrap">
                     Annual Fee
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Date
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
+                    Paid On
                   </th>
-                  <th scope="col" className="px-5 py-3 text-right whitespace-nowrap">
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-4 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
                     Action
                   </th>
                 </tr>
@@ -693,57 +709,47 @@ export default function GarbageFeeDashboardPage() {
                 {filteredRecords.map((record) => (
                   <tr
                     key={record.id}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[#5a0000] block text-[13.5px]">
+                    <td className="px-4 py-3 max-w-[190px]">
+                      <span className="font-semibold text-[#5a0000] block text-[13.5px] leading-snug whitespace-normal">
                         {record.businessName}
                       </span>
-                      {record.ownerName && (
-                        <span className="text-xs text-[#8a5a58] block">
-                          {record.ownerName}
-                          {record.ownerIdNumber && (
-                            <span className="font-mono text-[10.5px] ml-1.5 text-[#8a5a58]">
-                              • NIC: {record.ownerIdNumber}
-                            </span>
-                          )}
-                        </span>
-                      )}
-                      <span className="font-mono text-[10px] text-[#8a5a58]">
-                        {record.id}
-                      </span>
                     </td>
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">
+                    <td className="px-4 py-3 text-[12.5px] max-w-[200px] whitespace-normal leading-snug">
                       <span className="text-[#5a0000] font-medium block">
                         {record.businessType || "—"}
                       </span>
                       {record.categorySinhalaName && (
-                        <span className="text-xs text-[#8a5a58] block mt-0.5">
+                        <span className="text-[11.5px] text-[#8a5a58] block mt-0.5">
                           {record.categorySinhalaName}
                         </span>
                       )}
                     </td>
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">{record.ward}</td>
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap font-medium text-[#5a0000]">
+                    <td className="px-3 py-3 text-[12.5px] max-w-[145px] whitespace-normal leading-snug">
+                      {record.ward}
+                    </td>
+                    <td className="px-3 py-3 text-[12.5px] whitespace-nowrap font-medium text-[#5a0000]">
                       FY {record.feeYear}
                     </td>
-                    <td className="px-5 py-3 text-right font-medium text-[13px] whitespace-nowrap">
+                    <td className="px-3 py-3 text-right font-medium text-[12.5px] tabular-nums whitespace-nowrap">
                       {formatLKR(record.feeAmount)}
                     </td>
-                    <td className="px-5 py-3 whitespace-nowrap">
+                    <td className="px-3 py-3 whitespace-nowrap">
                       <PaymentStatusBadge status={record.status} />
                     </td>
-                    <td className="px-5 py-3 text-[13px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3 py-3 text-[12.5px] text-[#8a5a58] whitespace-nowrap">
                       {formatDate(record.paymentDate)}
                     </td>
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-4 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
                       <button
                         type="button"
                         onClick={() => setViewingRecord(record)}
-                        className="inline-flex items-center gap-1 rounded border border-[#dcc6c4] bg-white px-2.5 py-1 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors"
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
                         aria-label={`View details for ${record.businessName}`}
                       >
-                        <span aria-hidden="true">👁️</span> View
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>View</span>
                       </button>
                     </td>
                   </tr>

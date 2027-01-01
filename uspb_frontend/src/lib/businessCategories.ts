@@ -75,7 +75,7 @@ export const BUSINESS_CATEGORIES: BusinessCategory[] = [
   {
     id: 9,
     englishName: "Salons & Beauty Parlours",
-    sinhalaName: "සැලූන් / රූපලාවන්යාගාර",
+    sinhalaName: "සැලූන් / රූපලාවන්‍යාගාර",
     price: 3500,
     formattedPrice: "3,500",
   },
@@ -110,7 +110,7 @@ export const BUSINESS_CATEGORIES: BusinessCategory[] = [
   {
     id: 14,
     englishName: "General / Mixed Trading",
-    sinhalaName: "මිශ්ර වෙළෙඳාම",
+    sinhalaName: "මිශ්‍ර වෙළෙඳාම",
     price: null,
     formattedPrice: "—",
   },
@@ -138,7 +138,7 @@ export const BUSINESS_CATEGORIES: BusinessCategory[] = [
   {
     id: 18,
     englishName: "Printing Services",
-    sinhalaName: "මුද්රණ කටයුතු",
+    sinhalaName: "මුද්‍රණ කටයුතු",
     price: null,
     formattedPrice: "—",
   },
@@ -194,7 +194,7 @@ export const BUSINESS_CATEGORIES: BusinessCategory[] = [
   {
     id: 26,
     englishName: "General & Life Insurance Businesses",
-    sinhalaName: "සාමාන්ය හා ජීවිත රක්ෂණ ව්යාපාර කටයුතු",
+    sinhalaName: "සාමාන්‍ය හා ජීවිත රක්ෂණ ව්‍යාපාර කටයුතු",
     price: null,
     formattedPrice: "—",
   },
@@ -215,7 +215,7 @@ export const BUSINESS_CATEGORIES: BusinessCategory[] = [
   {
     id: 29,
     englishName: "Stationery Shops",
-    sinhalaName: "ලිපි ද්රව්ය අලෙවිය",
+    sinhalaName: "ලිපි ද්‍රව්‍ය අලෙවිය",
     price: null,
     formattedPrice: "—",
   },

@@ -21,6 +21,14 @@
  */
 
 import { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import {
+  CheckCircle2,
+  Eye,
+  PauseCircle,
+  Search,
+  Store,
+  X,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { BusinessStatusBadge } from "@/components/shared/BusinessStatusBadge";
 import {
@@ -91,19 +99,18 @@ function formatDate(iso: string): string {
   });
 }
 
-function validateContactNumber(value: string): boolean {
-  // Accept Sri Lankan mobile / landline: 10-digit, optionally starting with +94
-  return /^(\+94|0)[0-9]{9}$/.test(value.replace(/\s/g, ""));
-}
-
 // ─────────────────────────────────────────────────────────────────────────────
 // Sub-component: Empty State
 // ─────────────────────────────────────────────────────────────────────────────
 function EmptyState({ filtered }: { filtered: boolean }) {
   return (
     <div className="py-16 text-center">
-      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] text-3xl grid place-items-center mx-auto mb-4">
-        {filtered ? "🔍" : "🏪"}
+      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-4">
+        {filtered ? (
+          <Search className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <Store className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000] mb-1">
         {filtered ? "No businesses match your search" : "No businesses registered yet"}
@@ -227,7 +234,7 @@ function ActionMenu({
             }}
             className="flex w-full items-center gap-2 px-4 py-2 text-sm text-[#5a0000] hover:bg-[#fcf8f7] transition-colors text-left"
           >
-            <span aria-hidden="true">👁️</span> View Details
+            <Eye className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" /> View Details
           </button>
         </div>
       )}
@@ -1038,21 +1045,21 @@ export default function BusinessManagementPage() {
           label="Total Registered Businesses"
           value={stats.total}
           description="All registered businesses in the system"
-          icon="🏪"
+          icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
           variant="default"
         />
         <StatCard
           label="Active Businesses"
           value={stats.active}
           description="Currently active and operational businesses"
-          icon="✅"
+          icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
           variant="success"
         />
         <StatCard
           label="Inactive Businesses"
           value={stats.inactive}
           description="Deactivated or temporarily closed businesses"
-          icon="⏸️"
+          icon={<PauseCircle className="h-5 w-5" strokeWidth={1.75} />}
           variant="warning"
         />
       </div>
@@ -1074,29 +1081,28 @@ export default function BusinessManagementPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="business-search"
                 type="search"
                 value={search}
                 onChange={(e) => handleSearchChange(e.target.value)}
                 placeholder="Search by business name, owner name, or registration number..."
-                className="w-full rounded border border-[#dcc6c4] bg-white pl-9 pr-4 py-2 text-sm text-[#4a4a4a] placeholder:text-[#c0a8a6] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#800000]/30"
+                className="w-full rounded border border-[#dcc6c4] bg-white pl-9 pr-8 py-2 text-sm text-[#4a4a4a] placeholder:text-[#c0a8a6] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#800000]/30"
                 aria-label="Search businesses"
               />
               {search && (
                 <button
                   type="button"
                   onClick={() => handleSearchChange("")}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] text-xs p-0.5"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#8a5a58] hover:text-[#5a0000] p-0.5"
                   aria-label="Clear search"
                 >
-                  ✕
+                  <X className="h-3.5 w-3.5" strokeWidth={2} />
                 </button>
               )}
             </div>
@@ -1195,29 +1201,32 @@ export default function BusinessManagementPage() {
             >
               <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Reg. Number
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Reg. No.
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Owner Name
+                  <th scope="col" className="px-3.5 py-3">
+                    Owner
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Type
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Address
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
                     Contact
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3 py-3 whitespace-nowrap">
                     Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Actions
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-3.5 py-3 whitespace-nowrap text-right shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
+                    Action
                   </th>
                 </tr>
               </thead>
@@ -1225,43 +1234,38 @@ export default function BusinessManagementPage() {
                 {paginated.map((business) => (
                   <tr
                     key={business.id}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
                     {/* Reg. Number */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3">
                       <span className="font-mono text-[11px] text-[#8a5a58] whitespace-nowrap">
                         {business.registrationNumber}
                       </span>
                     </td>
 
                     {/* Business Name */}
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[13px] text-[#5a0000] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[165px]">
+                      <span className="font-semibold text-[13px] text-[#5a0000] leading-snug whitespace-normal block">
                         {business.businessName}
                       </span>
                     </td>
 
                     {/* Owner Name */}
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-[12.5px] max-w-[150px] whitespace-normal leading-snug">
                       <span>{business.ownerName}</span>
-                      {business.ownerIdNumber && (
-                        <span className="block font-mono text-[10.5px] text-[#8a5a58]">
-                          NIC: {business.ownerIdNumber}
-                        </span>
-                      )}
                     </td>
 
-                    {/* Business Type */}
-                    <td className="px-5 py-3">
-                      <span className="text-[12px] text-[#8a5a58] whitespace-nowrap">
+                    {/* Business Type (wraps long categories onto 2+ lines cleanly) */}
+                    <td className="px-3.5 py-3 max-w-[175px]">
+                      <span className="text-[12px] text-[#5a0000] font-medium leading-snug whitespace-normal block">
                         {business.businessType}
                       </span>
                     </td>
 
                     {/* Address */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3 max-w-[175px]">
                       <span
-                        className="text-[12px] text-[#4a4a4a] block max-w-[200px] leading-snug"
+                        className="text-[12px] text-[#4a4a4a] block leading-snug whitespace-normal"
                         title={business.address}
                       >
                         {business.address}
@@ -1284,11 +1288,16 @@ export default function BusinessManagementPage() {
                     </td>
 
                     {/* Actions */}
-                    <td className="px-5 py-3 text-right">
-                      <ActionMenu
-                        business={business}
-                        onView={setViewTarget}
-                      />
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
+                      <button
+                        type="button"
+                        onClick={() => setViewTarget(business)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-[#dcc6c4] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] hover:bg-[#f0e0df] transition-colors cursor-pointer"
+                        aria-label={`View details for ${business.businessName}`}
+                      >
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>View</span>
+                      </button>
                     </td>
                   </tr>
                 ))}

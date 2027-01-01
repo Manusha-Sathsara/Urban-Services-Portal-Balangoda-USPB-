@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { FileText, Printer } from "lucide-react";
 import { formatLKR } from "@/lib/businessCategories";
 import { escapeHtml, formatColomboDate } from "@/lib/garbageFeeUtils";
 
@@ -66,7 +67,6 @@ export function AnnualPaymentReportModal({
   const outstandingCents = unpaidRecords.reduce((sum, r) => sum + Math.round(r.amount * 100), 0);
   const totalCollected = collectedCents / 100;
   const totalOutstanding = outstandingCents / 100;
-  const totalAssessment = (collectedCents + outstandingCents) / 100;
   const collectionRate =
     collectedCents + outstandingCents > 0
       ? ((collectedCents / (collectedCents + outstandingCents)) * 100).toFixed(1)
@@ -507,8 +507,8 @@ export function AnnualPaymentReportModal({
         {/* Top Control Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-3.5 border-b border-[#f0e6e5] bg-[#fcf8f7] shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-[#800000] text-white flex items-center justify-center text-lg font-bold shadow-2xs">
-              📄
+            <div className="w-9 h-9 rounded-lg bg-[#800000] text-white flex items-center justify-center shadow-2xs">
+              <FileText className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div>
               <h3
@@ -529,7 +529,7 @@ export function AnnualPaymentReportModal({
               onClick={handlePrint}
               className="btn-hover-fx inline-flex items-center gap-2 rounded-lg bg-[#800000] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors cursor-pointer"
             >
-              <span aria-hidden="true">🖨️</span> Print / Save as PDF
+              <Printer className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" /> Print / Save as PDF
             </button>
             <button
               type="button"
@@ -759,7 +759,7 @@ export function AnnualPaymentReportModal({
                     {unpaidRecords.length === 0 ? (
                       <tr>
                         <td colSpan={8} className="px-4 py-6 text-center text-xs text-emerald-700">
-                          ✓ All registered businesses have settled their garbage fees for FY {year}!
+                          All registered businesses have settled their garbage fees for FY {year}.
                         </td>
                       </tr>
                     ) : (

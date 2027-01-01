@@ -22,6 +22,16 @@
  */
 
 import { useState, useMemo, useEffect } from "react";
+import {
+  CheckCircle2,
+  Clock,
+  Coins,
+  Eye,
+  FileText,
+  FolderOpen,
+  Search,
+  Store,
+} from "lucide-react";
 import { StatCard } from "@/components/shared/StatCard";
 import { PaymentStatusBadge } from "@/components/shared/PaymentStatusBadge";
 import { BusinessStatusBadge } from "@/components/shared/BusinessStatusBadge";
@@ -92,8 +102,12 @@ function EmptyState({
 }) {
   return (
     <div className="py-16 text-center">
-      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] text-3xl grid place-items-center mx-auto mb-4">
-        {filtered ? "🔍" : "📁"}
+      <div className="w-14 h-14 rounded-full bg-[#f0e0df] text-[#5a0000] grid place-items-center mx-auto mb-4">
+        {filtered ? (
+          <Search className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        ) : (
+          <FolderOpen className="h-6 w-6" strokeWidth={1.75} aria-hidden="true" />
+        )}
       </div>
       <p className="text-sm font-semibold text-[#5a0000] mb-1">
         {filtered ? "No records match your filters" : "No annual records found"}
@@ -531,7 +545,7 @@ export default function AnnualPaymentRecordsPage() {
             className="btn-hover-fx inline-flex items-center gap-1.5 rounded-lg bg-[#800000] px-4 py-2 text-[13px] font-semibold text-white shadow-sm hover:bg-[#5a0000] transition-colors cursor-pointer"
             aria-label="Export Annual Payment Report as PDF"
           >
-            <span aria-hidden="true" className="text-base leading-none">📄</span>
+            <FileText className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
             <span>Export PDF Report</span>
           </button>
         </div>
@@ -546,28 +560,28 @@ export default function AnnualPaymentRecordsPage() {
             label="Total Businesses"
             value={stats.totalBusinesses}
             description="Businesses for the selected year"
-            icon="🏪"
+            icon={<Store className="h-5 w-5" strokeWidth={1.75} />}
             variant="default"
           />
           <StatCard
             label="Paid Businesses"
             value={stats.paidBusinesses}
             description="Completed annual payments"
-            icon="✅"
+            icon={<CheckCircle2 className="h-5 w-5" strokeWidth={1.75} />}
             variant="success"
           />
           <StatCard
             label="Unpaid Businesses"
             value={stats.unpaidBusinesses}
             description="Outstanding annual payments"
-            icon="⏳"
+            icon={<Clock className="h-5 w-5" strokeWidth={1.75} />}
             variant="warning"
           />
           <StatCard
             label="Total Fee Collected"
             value={formatLKR(stats.totalCollected)}
             description="Annual collection total"
-            icon="💰"
+            icon={<Coins className="h-5 w-5" strokeWidth={1.75} />}
             variant="revenue"
           />
         </div>
@@ -601,12 +615,11 @@ export default function AnnualPaymentRecordsPage() {
               Search
             </label>
             <div className="relative">
-              <span
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-[#8a5a58] text-sm pointer-events-none"
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-[#8a5a58] pointer-events-none"
+                strokeWidth={1.75}
                 aria-hidden="true"
-              >
-                🔍
-              </span>
+              />
               <input
                 id="annual-records-search"
                 type="search"
@@ -754,32 +767,32 @@ export default function AnnualPaymentRecordsPage() {
             >
               <thead className="bg-[#fcf8f7] text-[11px] uppercase font-semibold text-[#8a5a58]">
                 <tr>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Registration No.
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Reg. No.
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Name
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Owner Name
-                  </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
+                  <th scope="col" className="px-3.5 py-3">
                     Business Type
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Annual Fee (LKR)
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap text-right">
+                    Fee (LKR)
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Status
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Payment
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Payment Date
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Paid On
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap">
-                    Business Status
+                  <th scope="col" className="px-3.5 py-3 whitespace-nowrap">
+                    Status
                   </th>
-                  <th scope="col" className="px-5 py-3 whitespace-nowrap text-right">
-                    Details
+                  <th
+                    scope="col"
+                    className="sticky right-0 bg-[#fcf8f7] px-3.5 py-3 whitespace-nowrap text-right shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]"
+                  >
+                    Action
                   </th>
                 </tr>
               </thead>
@@ -787,68 +800,44 @@ export default function AnnualPaymentRecordsPage() {
                 {paginatedRecords.map((record) => (
                   <tr
                     key={record.businessId}
-                    className="hover:bg-[#fcf8f7] transition-colors"
+                    className="group hover:bg-[#fcf8f7] transition-colors"
                   >
-                    {/* 1. Registration Number */}
-                    <td className="px-5 py-3">
+                    <td className="px-3.5 py-3">
                       <span className="font-mono text-[11px] text-[#8a5a58] whitespace-nowrap">
                         {record.registrationNumber}
                       </span>
                     </td>
-
-                    {/* 2. Business Name */}
-                    <td className="px-5 py-3">
-                      <span className="font-semibold text-[13px] text-[#5a0000] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[180px]">
+                      <span className="font-semibold text-[13px] text-[#5a0000] leading-snug whitespace-normal block">
                         {record.businessName}
                       </span>
                     </td>
-
-                    {/* 3. Owner Name */}
-                    <td className="px-5 py-3 text-[13px] whitespace-nowrap">
-                      <span className="font-medium text-[#222222] block">{record.ownerName}</span>
-                      {record.ownerIdNumber && (
-                        <span className="font-mono text-[10.5px] text-[#8a5a58] block">
-                          NIC: {record.ownerIdNumber}
-                        </span>
-                      )}
-                    </td>
-
-                    {/* 4. Business Type */}
-                    <td className="px-5 py-3">
-                      <span className="text-[12px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3.5 py-3 max-w-[185px]">
+                      <span className="text-[12px] text-[#5a0000] font-medium leading-snug whitespace-normal block">
                         {record.businessType}
                       </span>
                     </td>
-
-                    {/* 5. Annual Fee Amount (LKR) */}
-                    <td className="px-5 py-3 text-right font-medium text-[13px] whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-right font-medium text-[12.5px] tabular-nums whitespace-nowrap">
                       {formatLKR(record.amount)}
                     </td>
-
-                    {/* 6. Payment Status Badge */}
-                    <td className="px-5 py-3 whitespace-nowrap">
+                    <td className="px-3.5 py-3 whitespace-nowrap">
                       <PaymentStatusBadge status={record.paymentStatus} />
                     </td>
-
-                    {/* 7. Payment Date */}
-                    <td className="px-5 py-3 text-[13px] text-[#8a5a58] whitespace-nowrap">
+                    <td className="px-3.5 py-3 text-[12.5px] text-[#8a5a58] whitespace-nowrap">
                       {formatDate(record.paymentDate)}
                     </td>
-
-                    {/* 8. Business Status Badge */}
-                    <td className="px-5 py-3 whitespace-nowrap">
+                    <td className="px-3.5 py-3 whitespace-nowrap">
                       <BusinessStatusBadge status={record.businessStatus} />
                     </td>
-
-                    {/* Details Action Button */}
-                    <td className="px-5 py-3 text-right whitespace-nowrap">
+                    <td className="sticky right-0 bg-white group-hover:bg-[#fcf8f7] px-3.5 py-3 text-right whitespace-nowrap shadow-[-4px_0_8px_-4px_rgba(90,0,0,0.08)]">
                       <button
                         type="button"
                         onClick={() => setSelectedRecord(record)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#5a0000] bg-white border border-[#dcc6c4] rounded hover:bg-[#f0e0df] transition-colors"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#5a0000] bg-white border border-[#dcc6c4] rounded-md hover:bg-[#f0e0df] transition-colors cursor-pointer"
                         aria-label={`View record details for ${record.businessName}`}
                       >
-                        <span aria-hidden="true">👁️</span> View
+                        <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>View</span>
                       </button>
                     </td>
                   </tr>

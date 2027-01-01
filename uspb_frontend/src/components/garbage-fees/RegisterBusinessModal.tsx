@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import { Building2, Check, X } from "lucide-react";
 import {
   BUSINESS_CATEGORIES,
   BusinessCategory,
@@ -247,8 +248,8 @@ export function RegisterBusinessModal({
         {/* ── Modal Header ── */}
         <div className="flex items-start justify-between px-6 py-4 border-b border-[#f0e6e5] bg-linear-to-r from-[#fcf8f7] to-white rounded-t-xl shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#f0e0df] text-[#5a0000] grid place-items-center text-xl shrink-0 shadow-2xs">
-              🏢
+            <div className="w-10 h-10 rounded-lg bg-[#f0e0df] text-[#5a0000] grid place-items-center shrink-0 shadow-2xs">
+              <Building2 className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
             </div>
             <div>
               <div className="flex items-center gap-2">
@@ -275,7 +276,7 @@ export function RegisterBusinessModal({
             className="p-1.5 rounded-lg text-[#8a5a58] hover:text-[#5a0000] hover:bg-[#f0e0df] transition-colors disabled:opacity-50"
             aria-label="Close dialog"
           >
-            ✕
+            <X className="h-4 w-4" strokeWidth={2} />
           </button>
         </div>
 
@@ -692,7 +693,7 @@ export function RegisterBusinessModal({
                 </>
               ) : (
                 <>
-                  <span aria-hidden="true">✓</span>
+                  <Check className="h-4 w-4" strokeWidth={2} aria-hidden="true" />
                   <span>Register Business</span>
                 </>
               )}
