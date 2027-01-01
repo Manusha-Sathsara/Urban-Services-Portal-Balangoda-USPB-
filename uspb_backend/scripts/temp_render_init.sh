@@ -45,6 +45,16 @@ else
   else
     echo "[temp-init] garbage fee hardening tables already exist (public.garbage_fee_categories found)."
   fi
+
+  ENVCERT_EXISTS="$(psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -tAc "SELECT to_regclass('public.env_cert_businesses');" 2>/dev/null || echo "")"
+  ENVCERT_EXISTS="$(echo "$ENVCERT_EXISTS" | tr -d '[:space:]')"
+  if [ -z "$ENVCERT_EXISTS" ]; then
+    echo "[temp-init] public.env_cert_businesses not found — applying 000014..."
+    psql -w -h "$INIT_DB_HOST" -p "$INIT_DB_PORT" -U "$INIT_DB_USER" -d "$INIT_DB_NAME" -v ON_ERROR_STOP=1 -f /app/migrations/000014_env_cert_hardening.up.sql
+    echo "[temp-init] 000014 applied."
+  else
+    echo "[temp-init] environmental certificate tables already exist (public.env_cert_businesses found)."
+  fi
 fi
 
 if [ -n "${ADMIN_USERNAME:-}" ] && [ -n "${ADMIN_PASSWORD:-}" ]; then
