@@ -56,15 +56,19 @@ export default function DashboardShell({
   );
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#fcf8f7] text-[#4a4a4a]">
+    <div className="flex min-h-screen flex-col bg-[#fcf8f7] text-[#4a4a4a] print:block print:min-h-0 print:bg-white">
       <Header />
-      <div className="flex flex-1">
+      <div className="flex flex-1 print:block">
         <Sidebar />
-        <div className="flex min-w-0 flex-1 flex-col">
-          {permitted && <AdminHealthBanner />}
-          <main className="flex-1 overflow-y-auto p-6 md:p-8">
+        <div className="flex min-w-0 flex-1 flex-col print:block">
+          {permitted && (
+            <div className="print:hidden">
+              <AdminHealthBanner />
+            </div>
+          )}
+          <main className="flex-1 overflow-y-auto p-6 md:p-8 print:overflow-visible print:p-0">
             {!permitted && (
-              <div className="flex min-h-[50vh] items-center justify-center text-sm font-medium text-[#5a0000]">
+              <div className="flex min-h-[50vh] items-center justify-center text-sm font-medium text-[#5a0000] print:hidden">
                 Verifying session...
               </div>
             )}

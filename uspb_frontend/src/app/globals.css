@@ -19,7 +19,7 @@ html {
 
 @theme inline {
   --font-serif: var(--font-merriweather), Georgia, serif;
-  --font-sans: var(--font-inter), Arial, sans-serif;
+  --font-sans: var(--font-inter), var(--font-sinhala), Arial, sans-serif;
 }
 
 body {
@@ -33,7 +33,7 @@ h1,
 h2,
 h3,
 h4 {
-  font-family: var(--font-inter), Arial, sans-serif;
+  font-family: var(--font-inter), var(--font-sinhala), Arial, sans-serif;
   letter-spacing: -0.015em;
 }
 
@@ -75,4 +75,44 @@ nextjs-portal,
 
 .btn-hover-fx:active {
   transform: translateY(0.5px) scale(0.985);
+}
+
+/* Official Gazette A4 Environmental Certificate print styles */
+@page {
+  size: A4 portrait;
+  margin: 0;
+}
+
+.envcert-print-font {
+  font-family: var(--font-sinhala-serif), "Iskoola Pota", var(--font-sinhala), serif;
+}
+
+@media print {
+  html:has(.envcert-print-sheet),
+  body:has(.envcert-print-sheet) {
+    display: block !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .envcert-print-sheet {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  .envcert-print-sheet:not(:last-child) {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .envcert-print-sheet:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
 }
