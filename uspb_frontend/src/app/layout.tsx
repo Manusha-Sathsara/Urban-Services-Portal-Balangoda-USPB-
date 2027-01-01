@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, Merriweather, Noto_Sans_Sinhala } from "next/font/google";
+import { Inter, Merriweather, Noto_Sans_Sinhala, Noto_Serif_Sinhala } from "next/font/google";
 import { AuthProvider } from "@/lib/auth";
 import { LanguageProvider } from "@/lib/i18n";
 import "./globals.css";
@@ -24,6 +24,13 @@ const notoSinhala = Noto_Sans_Sinhala({
   display: "swap",
 });
 
+const notoSerifSinhala = Noto_Serif_Sinhala({
+  variable: "--font-sinhala-serif",
+  weight: ["400", "500", "600", "700"],
+  subsets: ["sinhala"],
+  display: "swap",
+});
+
 export const metadata: Metadata = {
   title: "Health Division Information Management System - Balangoda Urban Council",
   description:
@@ -38,7 +45,7 @@ export default function RootLayout({
   return (
     <html
       lang="en"
-      className={`${inter.variable} ${merriweather.variable} ${notoSinhala.variable} scroll-smooth h-full antialiased`}
+      className={`${inter.variable} ${merriweather.variable} ${notoSinhala.variable} ${notoSerifSinhala.variable} scroll-smooth h-full antialiased`}
     >
       <body className="min-h-full flex flex-col bg-[#fcf8f7] text-[#4a4a4a]">
         <LanguageProvider>

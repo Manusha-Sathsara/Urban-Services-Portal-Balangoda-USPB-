@@ -17,7 +17,7 @@ export function Header({ serviceName: customServiceName }: HeaderProps) {
   const activeServiceName = customServiceName || config.serviceName;
 
   return (
-    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#f0e6e5] bg-white px-4 md:px-6 shadow-2xs backdrop-blur transition-all">
+    <header className="sticky top-0 z-30 flex h-16 w-full items-center justify-between border-b border-[#f0e6e5] bg-white px-4 md:px-6 shadow-2xs backdrop-blur transition-all print:hidden">
       <div className="flex items-center gap-3">
         <Link
           href="/"
